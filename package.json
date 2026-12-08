@@ -1,0 +1,24 @@
+{
+  "name": "repos-contribution-sync",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Mirrors GitLab/Bitbucket contribution activity to a local git repository",
+  "main": "src/index.mjs",
+  "bin": {
+    "sync-contributions": "bin/sync"
+  },
+  "scripts": {
+    "postinstall": "chmod +x bin/sync",
+    "preinstall": "test -d .git || echo 'Warning: not a git repo'",
+    "start": "bin/sync all",
+    "sync": "bin/sync",
+    "sync:gitlab": "bin/sync gitlab",
+    "sync:bitbucket": "bin/sync bitbucket",
+    "sync:all": "bin/sync all"
+  },
+  "keywords": ["gitlab", "bitbucket", "contributions", "sync"],
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^18.0.10"
+  }
+}

@@ -1,0 +1,79 @@
+#!/usr/bin/env -S node
+
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const projectRoot = join(__dirname, '..');
+const logDir = join(projectRoot, 'logs');
+const logFile = join(logDir, 'sync.log');
+const envFile = join(projectRoot, '.env');
+
+const args = process.argv.slice(2);
+
+// Ensure log directory exists
+if (!existsSync(logDir)) {
+    mkdirSync(logDir, { recursive: true });
+}
+
+// Logging helper
+const timestamp = () => new Date().toISOString();
+const log = (msg) => {
+    const entry = `[${timestamp()}] ${msg}\n`;
+    appendFileSync(logFile, entry);
+    console.log(msg);
+};
+
+// Load .env and check required paths
+function loadConfig() {
+    const env = {};
+    if (existsSync(envFile)) {
+        const content = readFileSync(envFile, 'utf8');
+        for (const line of content.split('\n')) {
+            const match = line.match(/^([^=]+)=(.*)$/);
+            if (match) {
+                env[match[1].trim()] = match[2].trim();
+            }
+        }
+    }
+    return env;
+}
+
+const envConfig = loadConfig();
+const mirrorPath = envConfig.MIRROR_REPO_PATH;
+
+// Validate and create mirror repo path
+if (!mirrorPath) {
+    log('ERROR: MIRROR_REPO_PATH not configured in .env');
+    console.log('\nPlease create .env with:');
+    console.log('  MIRROR_REPO_PATH=/path/to/mirror-repo');
+    process.exit(1);
+}
+
+if (!existsSync(mirrorPath)) {
+    log(`Creating mirror repo directory: ${mirrorPath}`);
+    mkdirSync(mirrorPath, { recursive: true });
+}
+
+// Fork original script
+const script = join(projectRoot, 'src', 'index.mjs');
+
+log(`Starting sync: ${args.join(' ') || 'all'}`);
+
+const child = spawn('node', [script, ...args], {
+    stdio: 'inherit',
+    cwd: projectRoot,
+});
+
+child.on('exit', (code) => {
+    const status = code === 0 ? 'SUCCESS' : 'FAILED';
+    log(`Sync finished: ${status} (exit code: ${code})`);
+    process.exit(code || 0);
+});
+
+child.on('error', (err) => {
+    log(`Sync error: ${err.message}`);
+    process.exit(1);
+});
