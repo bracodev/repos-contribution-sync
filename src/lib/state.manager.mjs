@@ -2,14 +2,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { syncConfig } from "../config/sync.config.mjs";
 
-const PROVIDER_FILE_NAMES = {
-  gitlab: "gitlab-state.json",
-  bitbucket: "bitbucket-state.json",
-  progress: "gitlab-progress.json",
-};
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const DEFAULT_STATE_FILENAME = "gitlab-state.json";
+const DEFAULT_PROGRESS_FILENAME = "gitlab-progress.json";
 
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function createEmptyState() {
+  return { counts: {} };
 }
 
 function createDefaultProgressState() {
@@ -24,188 +30,255 @@ function createDefaultProgressState() {
   };
 }
 
-function resolveInitialStateDir(stateDirOrOptions) {
-  if (isNonEmptyString(stateDirOrOptions)) {
-    return path.resolve(stateDirOrOptions.trim());
+function normalizeCountsMap(rawCounts) {
+  const normalized = {};
+  if (!isPlainObject(rawCounts)) {
+    return normalized;
   }
 
-  if (stateDirOrOptions && typeof stateDirOrOptions === "object") {
-    if (isNonEmptyString(stateDirOrOptions.stateDir)) {
-      return path.resolve(stateDirOrOptions.stateDir.trim());
+  for (const [dateKey, rawValue] of Object.entries(rawCounts)) {
+    const parsedValue = Number(rawValue);
+    if (
+      isNonEmptyString(dateKey) &&
+      Number.isFinite(parsedValue) &&
+      parsedValue > 0
+    ) {
+      normalized[dateKey.trim()] = Math.floor(parsedValue);
     }
   }
 
-  if (isNonEmptyString(syncConfig.mirrorStateDir)) {
-    return path.resolve(syncConfig.mirrorStateDir.trim());
+  return normalized;
+}
+
+function normalizeLoadedState(parsedContent) {
+  if (!isPlainObject(parsedContent)) {
+    return createEmptyState();
   }
 
-  return path.resolve(process.cwd(), ".state");
+  if (Object.hasOwn(parsedContent, "counts")) {
+    return {
+      ...parsedContent,
+      counts: normalizeCountsMap(parsedContent.counts),
+    };
+  }
+
+  const extractedCounts = {};
+  for (const [key, value] of Object.entries(parsedContent)) {
+    if (DATE_KEY_PATTERN.test(key)) {
+      const parsedValue = Number(value);
+      if (Number.isFinite(parsedValue) && parsedValue > 0) {
+        extractedCounts[key] = Math.floor(parsedValue);
+      }
+    }
+  }
+
+  return { counts: extractedCounts };
+}
+
+function resolveStatePaths(stateFileOrOptions) {
+  const fallbackDir = isNonEmptyString(syncConfig.mirrorStateDir)
+    ? path.resolve(syncConfig.mirrorStateDir.trim())
+    : path.resolve(process.cwd(), ".state");
+
+  if (isNonEmptyString(stateFileOrOptions)) {
+    const resolvedStateFile = path.resolve(stateFileOrOptions.trim());
+    return {
+      stateFilePath: resolvedStateFile,
+      progressFilePath: path.join(
+        path.dirname(resolvedStateFile),
+        DEFAULT_PROGRESS_FILENAME,
+      ),
+    };
+  }
+
+  if (isPlainObject(stateFileOrOptions)) {
+    const explicitFile =
+      stateFileOrOptions.stateFile ??
+      stateFileOrOptions.filePath ??
+      stateFileOrOptions.stateFilePath;
+
+    const baseDir = isNonEmptyString(stateFileOrOptions.stateDir)
+      ? path.resolve(stateFileOrOptions.stateDir.trim())
+      : fallbackDir;
+
+    const resolvedStateFile = isNonEmptyString(explicitFile)
+      ? path.resolve(explicitFile.trim())
+      : path.join(baseDir, DEFAULT_STATE_FILENAME);
+
+    const resolvedProgressFile = isNonEmptyString(
+      stateFileOrOptions.progressFile,
+    )
+      ? path.resolve(stateFileOrOptions.progressFile.trim())
+      : path.join(path.dirname(resolvedStateFile), DEFAULT_PROGRESS_FILENAME);
+
+    return {
+      stateFilePath: resolvedStateFile,
+      progressFilePath: resolvedProgressFile,
+    };
+  }
+
+  return {
+    stateFilePath: path.join(fallbackDir, DEFAULT_STATE_FILENAME),
+    progressFilePath: path.join(fallbackDir, DEFAULT_PROGRESS_FILENAME),
+  };
+}
+
+function writeJsonAtomically(targetPath, data) {
+  if (!isNonEmptyString(targetPath)) {
+    throw new Error("writeJsonAtomically requires a non-empty target path");
+  }
+
+  const resolvedPath = path.resolve(targetPath.trim());
+  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+
+  const tempFilePath = `${resolvedPath}.${process.pid}.tmp`;
+  const serialized = `${JSON.stringify(data, null, 2)}\n`;
+
+  try {
+    fs.writeFileSync(tempFilePath, serialized, "utf8");
+    fs.renameSync(tempFilePath, resolvedPath);
+  } catch (error) {
+    if (fs.existsSync(tempFilePath)) {
+      fs.unlinkSync(tempFilePath);
+    }
+    throw error;
+  }
+
+  return resolvedPath;
 }
 
 export class StateManager {
-  constructor(stateDirOrOptions) {
-    this.stateDir = resolveInitialStateDir(stateDirOrOptions);
-    const options =
-      stateDirOrOptions && typeof stateDirOrOptions === "object"
-        ? stateDirOrOptions
-        : {};
-
-    this.gitlabStatePath = isNonEmptyString(options.gitlabStateFile)
-      ? path.resolve(options.gitlabStateFile.trim())
-      : path.join(this.stateDir, PROVIDER_FILE_NAMES.gitlab);
-
-    this.bitbucketStatePath = isNonEmptyString(options.bitbucketStateFile)
-      ? path.resolve(options.bitbucketStateFile.trim())
-      : path.join(this.stateDir, PROVIDER_FILE_NAMES.bitbucket);
-
-    this.progressStatePath = isNonEmptyString(options.progressStateFile)
-      ? path.resolve(options.progressStateFile.trim())
-      : path.join(this.stateDir, PROVIDER_FILE_NAMES.progress);
+  constructor(stateFileOrOptions) {
+    const resolved = resolveStatePaths(stateFileOrOptions);
+    this.stateFilePath = resolved.stateFilePath;
+    this.progressFilePath = resolved.progressFilePath;
   }
 
-  get gitlabState() {
-    return this.load("gitlab");
+  get filePath() {
+    return this.stateFilePath;
   }
 
-  get bitbucketState() {
-    return this.load("bitbucket");
-  }
+  load(explicitPath) {
+    const targetPath = isNonEmptyString(explicitPath)
+      ? path.resolve(explicitPath.trim())
+      : this.stateFilePath;
 
-  get progressState() {
-    return this.load("progress");
-  }
-
-  resolveTargetPath(target) {
-    if (target === "gitlab") {
-      return this.gitlabStatePath;
-    }
-
-    if (target === "bitbucket") {
-      return this.bitbucketStatePath;
-    }
-
-    if (target === "progress") {
-      return this.progressStatePath;
-    }
-
-    if (isNonEmptyString(target)) {
-      return path.resolve(target.trim());
-    }
-
-    return null;
-  }
-
-  load(target) {
-    const fallbackState =
-      target === "progress" ? createDefaultProgressState() : {};
-    const resolvedPath = this.resolveTargetPath(target);
-
-    if (!isNonEmptyString(resolvedPath) || !fs.existsSync(resolvedPath)) {
-      return fallbackState;
-    }
-
-    const rawContent = fs.readFileSync(resolvedPath, "utf8");
-    if (!isNonEmptyString(rawContent)) {
-      return fallbackState;
+    if (!isNonEmptyString(targetPath) || !fs.existsSync(targetPath)) {
+      return createEmptyState();
     }
 
     try {
+      const rawContent = fs.readFileSync(targetPath, "utf8");
+      if (!isNonEmptyString(rawContent)) {
+        return createEmptyState();
+      }
+
       const parsedContent = JSON.parse(rawContent);
-      if (
-        parsedContent === null ||
-        typeof parsedContent !== "object" ||
-        Array.isArray(parsedContent)
-      ) {
-        return fallbackState;
-      }
-
-      if (target === "progress") {
-        return { ...createDefaultProgressState(), ...parsedContent };
-      }
-
-      return parsedContent;
-    } catch (error) {
-      throw new Error(
-        `Invalid JSON state file at ${resolvedPath}: ${error.message}`,
-      );
+      return normalizeLoadedState(parsedContent);
+    } catch {
+      return createEmptyState();
     }
   }
 
-  save(target, data) {
-    const resolvedPath = this.resolveTargetPath(target);
-    if (!isNonEmptyString(resolvedPath)) {
-      throw new Error(
-        "StateManager.save requires a valid provider key or non-empty file path",
-      );
-    }
+  save(data, explicitPath) {
+    const targetPath = isNonEmptyString(explicitPath)
+      ? path.resolve(explicitPath.trim())
+      : this.stateFilePath;
 
-    const parentDirectory = path.dirname(resolvedPath);
-    fs.mkdirSync(parentDirectory, { recursive: true });
-
-    const serializedData = `${JSON.stringify(data, null, 2)}\n`;
-    const tempFilePath = `${resolvedPath}.${process.pid}.tmp`;
-
-    try {
-      fs.writeFileSync(tempFilePath, serializedData, "utf8");
-      fs.renameSync(tempFilePath, resolvedPath);
-    } catch (error) {
-      if (fs.existsSync(tempFilePath)) {
-        fs.unlinkSync(tempFilePath);
-      }
-      throw error;
-    }
-
-    return resolvedPath;
+    const normalizedState = normalizeLoadedState(data);
+    return writeJsonAtomically(targetPath, normalizedState);
   }
 
-  getPending(target, calendarMap) {
-    const currentState = this.load(target);
+  getPending(dateKey, totalCount) {
+    if (!isNonEmptyString(dateKey)) {
+      return 0;
+    }
+
+    const expectedTotal = Number(totalCount);
+    if (!Number.isFinite(expectedTotal) || expectedTotal <= 0) {
+      return 0;
+    }
+
+    const currentState = this.load();
+    const syncedCount = Number(currentState.counts[dateKey.trim()] ?? 0);
+    const remaining = Math.floor(expectedTotal) - Math.floor(syncedCount);
+
+    return remaining > 0 ? remaining : 0;
+  }
+
+  getPendingMap(calendarMap) {
     const pendingByDate = {};
-
-    if (!calendarMap || typeof calendarMap !== "object") {
+    if (!isPlainObject(calendarMap)) {
       return pendingByDate;
     }
 
+    const currentState = this.load();
     const sortedDates = Object.keys(calendarMap).sort();
-    for (const dateKey of sortedDates) {
-      const totalCount = Number(calendarMap[dateKey] ?? 0);
-      const syncedCount = Number(currentState[dateKey] ?? 0);
-      const missingCount = totalCount - syncedCount;
 
-      if (Number.isFinite(missingCount) && missingCount > 0) {
-        pendingByDate[dateKey] = missingCount;
+    for (const dateKey of sortedDates) {
+      const expectedTotal = Number(calendarMap[dateKey] ?? 0);
+      const syncedCount = Number(currentState.counts[dateKey] ?? 0);
+      const remaining = Math.floor(expectedTotal) - Math.floor(syncedCount);
+
+      if (Number.isFinite(remaining) && remaining > 0) {
+        pendingByDate[dateKey] = remaining;
       }
     }
 
     return pendingByDate;
   }
 
-  markSynced(target, dateKey, addedCount = 1) {
+  markSynced(dateKey, addedCount = 1) {
     if (!isNonEmptyString(dateKey)) {
       throw new Error("StateManager.markSynced requires a valid dateKey");
     }
 
     const increment = Number(addedCount);
     if (!Number.isFinite(increment) || increment <= 0) {
-      throw new Error(
-        "StateManager.markSynced requires a positive numeric addedCount",
-      );
+      throw new Error("StateManager.markSynced requires a positive addedCount");
     }
 
-    const currentState = this.load(target);
-    const previousCount = Number(currentState[dateKey] ?? 0);
-    currentState[dateKey] = previousCount + increment;
-    this.save(target, currentState);
+    const normalizedDate = dateKey.trim();
+    const currentState = this.load();
+    const previousCount = Number(currentState.counts[normalizedDate] ?? 0);
+    currentState.counts[normalizedDate] =
+      Math.floor(previousCount) + Math.floor(increment);
+    this.save(currentState);
     return currentState;
   }
 
+  loadProgress() {
+    if (
+      !isNonEmptyString(this.progressFilePath) ||
+      !fs.existsSync(this.progressFilePath)
+    ) {
+      return createDefaultProgressState();
+    }
+
+    try {
+      const rawContent = fs.readFileSync(this.progressFilePath, "utf8");
+      if (!isNonEmptyString(rawContent)) {
+        return createDefaultProgressState();
+      }
+
+      const parsedContent = JSON.parse(rawContent);
+      if (!isPlainObject(parsedContent)) {
+        return createDefaultProgressState();
+      }
+
+      return { ...createDefaultProgressState(), ...parsedContent };
+    } catch {
+      return createDefaultProgressState();
+    }
+  }
+
   updateProgress(patch) {
-    const currentProgress = this.load("progress");
+    const currentProgress = this.loadProgress();
     const nextProgress = {
       ...currentProgress,
-      ...(patch && typeof patch === "object" ? patch : {}),
+      ...(isPlainObject(patch) ? patch : {}),
     };
-    this.save("progress", nextProgress);
+    writeJsonAtomically(this.progressFilePath, nextProgress);
     return nextProgress;
   }
 }
