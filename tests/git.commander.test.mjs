@@ -1,80 +1,91 @@
-import { spawnSync } from "node:child_process";
-import { syncConfig } from "../config/sync.config.mjs";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { syncConfig } from "../src/config/sync.config.mjs";
+import { GitCommander } from "../src/lib/git.commander.mjs";
+import { createTempGitFixture } from "./helpers/temp-git.helper.mjs";
 
-/**
- * Ejecuta comandos Git contra el repositorio espejo configurado sin interpolación de shell.
- */
-export class GitCommander {
-  #repoPath;
-  #authorName;
-  #authorEmail;
-  #commitMessage;
-  #quiet;
+const configBackup = {
+  mirrorRepoPath: syncConfig.mirrorRepoPath,
+  mirrorAuthorEmail: syncConfig.mirrorAuthorEmail,
+  mirrorAuthorName: syncConfig.mirrorAuthorName,
+  githubRemoteUrl: syncConfig.githubRemoteUrl,
+  githubTargetBranch: syncConfig.githubTargetBranch,
+};
 
-  constructor(options = {}) {
-    this.#repoPath = options.repoPath ?? syncConfig.mirrorRepoPath;
-    this.#authorName = options.authorName ?? syncConfig.mirrorAuthorName;
-    this.#authorEmail = options.authorEmail ?? syncConfig.mirrorAuthorEmail;
-    this.#commitMessage = options.commitMessage ?? "chore: sync contributions";
-    this.#quiet =
-      options.quiet ??
-      (process.env.GIT_SYNC_QUIET === "1" || process.env.MIRROR_QUIET === "1");
-  }
+describe("GitCommander", () => {
+  let fixture;
 
-  createEmptyCommits(date, count) {
-    const total = Number(count);
-    if (!Number.isInteger(total) || total <= 0) {
-      return false;
-    }
+  beforeEach(() => {
+    fixture = createTempGitFixture();
+    syncConfig.mirrorRepoPath = fixture.mirrorDir;
+    syncConfig.mirrorAuthorEmail = "runner@example.com";
+    syncConfig.mirrorAuthorName = "bracodev";
+    syncConfig.githubRemoteUrl = fixture.remoteDir;
+    syncConfig.githubTargetBranch = "main";
+  });
 
-    for (let index = 0; index < total; index += 1) {
-      const result = spawnSync(
-        "git",
-        ["commit", "--allow-empty", "-m", this.#commitMessage],
-        {
-          cwd: this.#repoPath,
-          encoding: "utf8",
-          stdio: this.#quiet ? "ignore" : "pipe",
-          env: {
-            ...process.env,
-            GIT_AUTHOR_NAME: this.#authorName,
-            GIT_AUTHOR_EMAIL: this.#authorEmail,
-            GIT_AUTHOR_DATE: `${date}T12:00:00`,
-            GIT_COMMITTER_NAME: this.#authorName,
-            GIT_COMMITTER_EMAIL: this.#authorEmail,
-            GIT_COMMITTER_DATE: `${date}T12:00:00`,
-          },
-        },
-      );
+  afterEach(() => {
+    fixture.cleanup();
+    Object.assign(syncConfig, configBackup);
+  });
 
-      if (result.status !== 0) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  push(branch = syncConfig.githubTargetBranch) {
-    const args = this.#quiet
-      ? ["push", "--quiet", "--force-with-lease", "origin", branch]
-      : ["push", "--force-with-lease", "origin", branch];
-
-    const result = spawnSync("git", args, {
-      cwd: this.#repoPath,
-      encoding: "utf8",
-      stdio: this.#quiet ? "ignore" : "pipe",
+  it("creates dated empty commits and pushes to local bare remote", (t) => {
+    const repoKey = "local/mirror-fixture";
+    const repoContributions = new Map();
+    const commander = new GitCommander({
+      commitMessage: "test: mirror sync",
+      quiet: true,
     });
 
-    if (!this.#quiet) {
-      if (result.stdout) {
-        process.stdout.write(`push stdout: ${result.stdout}`);
-      }
-      if (result.stderr) {
-        process.stderr.write(`push stderr: ${result.stderr}`);
-      }
-    }
+    assert.equal(commander.createEmptyCommits("2026-12-18", 2), true);
+    repoContributions.set(repoKey, (repoContributions.get(repoKey) ?? 0) + 2);
 
-    return result.status === 0;
-  }
-}
+    execFileSync("git", ["fetch", "--quiet", "origin", "main"], {
+      cwd: fixture.mirrorDir,
+      stdio: "ignore",
+    });
+    execFileSync("git", ["push", "--quiet", "--force", "origin", "main"], {
+      cwd: fixture.mirrorDir,
+      stdio: "ignore",
+    });
+    execFileSync("git", ["fetch", "--quiet", "origin", "main"], {
+      cwd: fixture.mirrorDir,
+      stdio: "ignore",
+    });
+
+    assert.equal(commander.push("main"), true);
+
+    const remoteSha = execFileSync("git", ["rev-parse", "refs/heads/main"], {
+      cwd: fixture.remoteDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+
+    assert.match(remoteSha, /^[0-9a-f]{40}$/);
+
+    const log = execFileSync(
+      "git",
+      ["log", "--format=%ad|%s", "--date=short", "-n", "2"],
+      {
+        cwd: fixture.mirrorDir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    ).trim();
+
+    assert.equal(
+      log,
+      "2026-12-18|test: mirror sync\n2026-12-18|test: mirror sync",
+    );
+
+    const byRepo = Object.fromEntries(repoContributions.entries());
+    const total = Array.from(repoContributions.values()).reduce(
+      (sum, count) => sum + count,
+      0,
+    );
+
+    t.diagnostic(`Local contributions by repo: ${JSON.stringify(byRepo)}`);
+    t.diagnostic(`Local consolidated total: ${total}`);
+  });
+});

@@ -1,66 +1,65 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { config as loadEnv } from "dotenv";
 
-loadEnv();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(__dirname, "../..");
+const defaultEnvFile = path.join(projectRoot, ".env");
 
-const DEFAULT_AUTHOR_NAME = "bracodev";
-const DEFAULT_TARGET_BRANCH = "main";
-const DEFAULT_STATE_DIR = ".state";
+const envPath =
+  process.env.DOTENV_CONFIG_PATH === "/dev/null"
+    ? "/dev/null"
+    : process.env.DOTENV_CONFIG_PATH || defaultEnvFile;
 
-const mirrorRepoPath = process.env.MIRROR_REPO_PATH
-  ? path.resolve(process.env.MIRROR_REPO_PATH)
-  : "";
-const mirrorStateDir = process.env.MIRROR_STATE_DIR
-  ? path.resolve(process.env.MIRROR_STATE_DIR)
-  : path.join(process.cwd(), DEFAULT_STATE_DIR);
+if (envPath !== "/dev/null") {
+  loadEnv({ path: envPath });
+}
 
-/**
- * Configuración centralizada para la sincronización de actividad desde GitLab y Bitbucket hacia GitHub.
- *
- * @typedef {Object} SyncConfig
- * @property {string} mirrorRepoPath Ruta absoluta al repositorio espejo local.
- * @property {string} mirrorStateDir Ruta absoluta al directorio donde se persiste el estado.
- * @property {string} mirrorAuthorEmail Correo electrónico del autor para los commits.
- * @property {string} mirrorAuthorName Nombre del autor para los commits.
- * @property {string} githubRemoteUrl URL del remoto de GitHub destino.
- * @property {string} githubTargetBranch Rama destino en el repositorio remoto.
- * @property {string} gitlabUsername Nombre de usuario de GitLab a consultar.
- * @property {string} bitbucketUsername Nombre de usuario de Bitbucket a consultar.
- * @property {string} bitbucketToken Token o App Password de Bitbucket.
- * @property {string} bitbucketWorkspace Workspace de Bitbucket a consultar.
- * @property {string} stateFileGitLab Ruta al archivo JSON de fechas sincronizadas de GitLab.
- * @property {string} stateFileBitbucket Ruta al archivo JSON de fechas sincronizadas de Bitbucket.
- *
- * @type {SyncConfig}
- */
+const DEFAULT_GITLAB_BASE_URL = "https://gitlab.com/api/v4";
+const DEFAULT_GITLAB_TIME_ZONE = "America/Caracas";
+const DEFAULT_GITHUB_TARGET_BRANCH = "main";
+const DEFAULT_MIRROR_AUTHOR_NAME = "bracodev";
+
+const resolveFromRoot = (value, fallback) => {
+  const target = value?.trim() || fallback;
+  return target ? path.resolve(projectRoot, target) : "";
+};
+
 export const syncConfig = {
-  mirrorRepoPath,
-  mirrorStateDir,
+  projectRoot,
+  mirrorRepoPath: resolveFromRoot(process.env.MIRROR_REPO_PATH, ""),
+  mirrorStateDir: resolveFromRoot(
+    process.env.MIRROR_STATE_DIR || process.env.STATE_DIR,
+    ".state",
+  ),
   mirrorAuthorEmail: process.env.MIRROR_AUTHOR_EMAIL?.trim() || "",
   mirrorAuthorName:
-    process.env.MIRROR_AUTHOR_NAME?.trim() || DEFAULT_AUTHOR_NAME,
+    process.env.MIRROR_AUTHOR_NAME?.trim() || DEFAULT_MIRROR_AUTHOR_NAME,
+
   githubRemoteUrl: process.env.GITHUB_REMOTE_URL?.trim() || "",
   githubTargetBranch:
-    process.env.GITHUB_TARGET_BRANCH?.trim() || DEFAULT_TARGET_BRANCH,
+    process.env.GITHUB_TARGET_BRANCH?.trim() || DEFAULT_GITHUB_TARGET_BRANCH,
+
   gitlabUsername: process.env.GITLAB_USERNAME?.trim() || "",
+  gitlabToken: process.env.GITLAB_TOKEN?.trim() || "",
+  gitlabBaseUrl: (
+    process.env.GITLAB_BASE_URL?.trim() || DEFAULT_GITLAB_BASE_URL
+  ).replace(/\/$/, ""),
+  gitlabTimeZone:
+    process.env.GITLAB_TIME_ZONE?.trim() || DEFAULT_GITLAB_TIME_ZONE,
+
   bitbucketUsername: process.env.BITBUCKET_USERNAME?.trim() || "",
   bitbucketToken: process.env.BITBUCKET_TOKEN?.trim() || "",
   bitbucketWorkspace: process.env.BITBUCKET_WORKSPACE?.trim() || "",
-  stateFileGitLab: path.join(mirrorStateDir, "gitlab-synced-dates.json"),
-  stateFileBitbucket: path.join(mirrorStateDir, "bitbucket-synced-dates.json"),
 };
 
-/**
- * Valida que las claves requeridas existan y tengan un valor no vacío en `syncConfig`.
- *
- * @param {Array<keyof SyncConfig>} keys Lista de claves de configuración obligatorias.
- * @returns {void}
- * @throws {Error} Si falta alguna clave requerida en `syncConfig`.
- */
-export function requireSyncConfig(keys) {
-  const missingKeys = keys.filter((key) => !syncConfig[key]);
+export function requireSyncConfig(requiredKeys) {
+  const missing = requiredKeys.filter((key) => {
+    const value = syncConfig[key];
+    return typeof value !== "string" || value.trim().length === 0;
+  });
 
-  if (missingKeys.length > 0) {
-    throw new Error(`Missing required config: ${missingKeys.join(", ")}`);
+  if (missing.length > 0) {
+    throw new Error(`Missing required config: ${missing.join(", ")}`);
   }
 }

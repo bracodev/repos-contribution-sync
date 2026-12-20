@@ -58,7 +58,7 @@ describe("fetchers", () => {
     );
 
     const normalized = normalizeGitLabCalendar(raw);
-    const total = normalized.reduce((acc, item) => acc + item.count, 0);
+    const total = normalized.reduce((sum, item) => sum + item.count, 0);
     recordRepoContributions("gitlab/bracodev", total);
 
     assert.deepEqual(normalized, [
@@ -103,7 +103,7 @@ describe("fetchers", () => {
 
     const raw = await fetchBitbucketCommits();
     const normalized = normalizeBitbucketCalendar(raw);
-    const total = normalized.reduce((acc, item) => acc + item.count, 0);
+    const total = normalized.reduce((sum, item) => sum + item.count, 0);
     recordRepoContributions("bitbucket/my space/repo a", total);
 
     assert.deepEqual(normalized, [{ date: "2026-12-19", count: 2 }]);
