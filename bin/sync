@@ -1,79 +1,111 @@
 #!/usr/bin/env -S node
 
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  closeSync,
+  writeFileSync,
+  unlinkSync,
+} from "node:fs";
+import { config as loadEnv } from "dotenv";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const projectRoot = join(__dirname, '..');
-const logDir = join(projectRoot, 'logs');
-const logFile = join(logDir, 'sync.log');
-const envFile = join(projectRoot, '.env');
+const projectRoot = resolve(__dirname, "..");
+const logDir = join(projectRoot, "logs");
+const logFile = join(logDir, "sync.log");
+const stateDir = process.env.STATE_DIR
+  ? resolve(projectRoot, process.env.STATE_DIR)
+  : join(projectRoot, ".state");
+const lockFile = join(stateDir, "sync.lock");
+const envFile = join(projectRoot, ".env");
+const scriptPath = join(projectRoot, "src", "index.mjs");
+
+loadEnv({ path: envFile });
 
 const args = process.argv.slice(2);
 
-// Ensure log directory exists
-if (!existsSync(logDir)) {
-    mkdirSync(logDir, { recursive: true });
-}
+mkdirSync(logDir, { recursive: true });
+mkdirSync(stateDir, { recursive: true });
 
-// Logging helper
-const timestamp = () => new Date().toISOString();
-const log = (msg) => {
-    const entry = `[${timestamp()}] ${msg}\n`;
-    appendFileSync(logFile, entry);
-    console.log(msg);
+const formatTimestamp = () => new Date().toISOString();
+
+const writeLog = (message) => {
+  const entry = `[${formatTimestamp()}] ${message}\n`;
+  appendFileSync(logFile, entry, "utf8");
+  console.log(message);
 };
 
-// Load .env and check required paths
-function loadConfig() {
-    const env = {};
-    if (existsSync(envFile)) {
-        const content = readFileSync(envFile, 'utf8');
-        for (const line of content.split('\n')) {
-            const match = line.match(/^([^=]+)=(.*)$/);
-            if (match) {
-                env[match[1].trim()] = match[2].trim();
-            }
-        }
+const acquireLock = () => {
+  try {
+    const fd = openSync(lockFile, "wx");
+    writeFileSync(fd, String(process.pid), "utf8");
+    closeSync(fd);
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") {
+      return false;
     }
-    return env;
-}
+    throw error;
+  }
+};
 
-const envConfig = loadConfig();
-const mirrorPath = envConfig.MIRROR_REPO_PATH;
+const releaseLock = () => {
+  if (existsSync(lockFile)) {
+    unlinkSync(lockFile);
+  }
+};
 
-// Validate and create mirror repo path
+const mirrorPath = process.env.MIRROR_REPO_PATH?.trim() || "";
+
 if (!mirrorPath) {
-    log('ERROR: MIRROR_REPO_PATH not configured in .env');
-    console.log('\nPlease create .env with:');
-    console.log('  MIRROR_REPO_PATH=/path/to/mirror-repo');
-    process.exit(1);
+  writeLog("ERROR: MIRROR_REPO_PATH not configured in .env");
+  console.log(
+    "\nPlease create .env with:\n  MIRROR_REPO_PATH=/path/to/mirror-repo",
+  );
+  process.exit(1);
 }
 
-if (!existsSync(mirrorPath)) {
-    log(`Creating mirror repo directory: ${mirrorPath}`);
-    mkdirSync(mirrorPath, { recursive: true });
+const resolvedMirrorPath = resolve(projectRoot, mirrorPath);
+
+if (!existsSync(resolvedMirrorPath)) {
+  writeLog(`Creating mirror repo directory: ${resolvedMirrorPath}`);
+  mkdirSync(resolvedMirrorPath, { recursive: true });
 }
 
-// Fork original script
-const script = join(projectRoot, 'src', 'index.mjs');
+if (!acquireLock()) {
+  writeLog("SKIPPED: another sync process is already running");
+  process.exit(1);
+}
 
-log(`Starting sync: ${args.join(' ') || 'all'}`);
+writeLog(`Starting sync: ${args.join(" ") || "all"}`);
 
-const child = spawn('node', [script, ...args], {
-    stdio: 'inherit',
-    cwd: projectRoot,
+const child = spawn(process.execPath, [scriptPath, ...args], {
+  stdio: "inherit",
+  cwd: projectRoot,
+  env: {
+    ...process.env,
+    MIRROR_REPO_PATH: resolvedMirrorPath,
+  },
 });
 
-child.on('exit', (code) => {
-    const status = code === 0 ? 'SUCCESS' : 'FAILED';
-    log(`Sync finished: ${status} (exit code: ${code})`);
-    process.exit(code || 0);
+child.on("exit", (code, signal) => {
+  releaseLock();
+  const exitCode = typeof code === "number" ? code : 1;
+  const status = exitCode === 0 ? "SUCCESS" : "FAILED";
+  const detail = signal
+    ? `exit code: ${exitCode}, signal: ${signal}`
+    : `exit code: ${exitCode}`;
+  writeLog(`Sync finished: ${status} (${detail})`);
+  process.exit(exitCode);
 });
 
-child.on('error', (err) => {
-    log(`Sync error: ${err.message}`);
-    process.exit(1);
+child.on("error", (error) => {
+  releaseLock();
+  writeLog(`Sync error: ${error.message}`);
+  process.exit(1);
 });

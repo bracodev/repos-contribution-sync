@@ -1,104 +1,112 @@
-import { requireSyncConfig, syncConfig } from "../../config/sync.config.mjs";
+import { spawnSync } from "node:child_process";
+import { syncConfig } from "../../config/sync.config.mjs";
 
-async function fetchAllPages(initialUrl, authHeader) {
-  const results = [];
-  let nextUrl = initialUrl;
-
-  while (nextUrl) {
-    const response = await fetch(nextUrl, {
-      headers: {
-        Authorization: authHeader,
-        Accept: "application/json",
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Bitbucket API error (${response.status}): ${nextUrl}`);
-    }
-
-    const payload = await response.json();
-
-    if (Array.isArray(payload?.values)) {
-      results.push(...payload.values);
-    }
-
-    nextUrl =
-      typeof payload?.next === "string" && payload.next.length > 0
-        ? payload.next
-        : null;
-  }
-
-  return results;
-}
+const DEFAULT_COMMIT_MESSAGE = "chore: sync activity";
 
 /**
- * Obtiene el conteo de commits por fecha (`YYYY-MM-DD`) en todos los repositorios de un workspace de Bitbucket.
- *
- * @returns {Promise<Record<string, number>>} Mapa de fecha a cantidad de commits.
- * @throws {Error} Si falta configuración requerida o falla la API de Bitbucket.
+ * Ejecuta comandos Git sobre el repositorio espejo para generar y publicar commits vacíos.
  */
-export async function fetchBitbucketCommits() {
-  requireSyncConfig([
-    "bitbucketUsername",
-    "bitbucketToken",
-    "bitbucketWorkspace",
-  ]);
+export class GitCommander {
+  #options;
 
-  const credentials = Buffer.from(
-    `${syncConfig.bitbucketUsername}:${syncConfig.bitbucketToken}`,
-  ).toString("base64");
-  const authHeader = `Basic ${credentials}`;
-  const workspace = encodeURIComponent(syncConfig.bitbucketWorkspace);
+  /**
+   * Crea una instancia de `GitCommander`.
+   *
+   * @param {{ commitMessage?: string, authorName?: string }} [options] Opciones de commit.
+   */
+  constructor(options = {}) {
+    this.#options = {
+      commitMessage: DEFAULT_COMMIT_MESSAGE,
+      authorName: syncConfig.mirrorAuthorName,
+      ...options,
+    };
+  }
 
-  const repositories = await fetchAllPages(
-    `https://api.bitbucket.org/2.0/repositories/${workspace}?pagelen=100`,
-    authHeader,
-  );
+  /**
+   * Crea una cantidad dada de commits vacíos con fecha de autor y committer fijada.
+   *
+   * @param {string} date Fecha base (`YYYY-MM-DD` o ISO 8601) para los commits.
+   * @param {number} count Número de commits vacíos a crear.
+   * @returns {boolean} `true` si todos los commits se crearon correctamente; `false` en caso contrario.
+   * @throws {Error} Si `spawnSync` no puede invocar el binario de Git.
+   */
+  createEmptyCommits(date, count) {
+    const isoDate = date.includes("T") ? date : `${date}T12:00:00Z`;
 
-  /** @type {Record<string, number>} */
-  const calendar = {};
+    for (let index = 0; index < count; index += 1) {
+      const result = spawnSync(
+        "git",
+        [
+          "-c",
+          `user.email=${syncConfig.mirrorAuthorEmail}`,
+          "-c",
+          `user.name=${this.#options.authorName}`,
+          "commit",
+          "--allow-empty",
+          "-m",
+          this.#options.commitMessage,
+        ],
+        {
+          cwd: syncConfig.mirrorRepoPath,
+          shell: false,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_DATE: isoDate,
+            GIT_COMMITTER_DATE: isoDate,
+          },
+          stdio: "pipe",
+        },
+      );
 
-  for (const repository of repositories) {
-    const repoPath = repository?.full_name
-      ? repository.full_name
-          .split("/")
-          .map((segment) => encodeURIComponent(segment))
-          .join("/")
-      : "";
-
-    if (!repoPath) {
-      continue;
-    }
-
-    const commits = await fetchAllPages(
-      `https://api.bitbucket.org/2.0/repositories/${repoPath}/commits?pagelen=100`,
-      authHeader,
-    );
-
-    for (const commit of commits) {
-      if (typeof commit?.date !== "string" || commit.date.length < 10) {
-        continue;
+      if (result.error) {
+        throw result.error;
       }
 
-      const activityDate = commit.date.slice(0, 10);
-      calendar[activityDate] = (calendar[activityDate] || 0) + 1;
+      if (result.status !== 0) {
+        console.error(
+          `commit ${index} error:`,
+          result.stderr?.toString().trim(),
+        );
+        return false;
+      }
     }
+
+    return true;
   }
 
-  return calendar;
-}
+  /**
+   * Publica la rama indicada al remoto de GitHub usando `--force-with-lease`.
+   *
+   * @param {string} [branch=syncConfig.githubTargetBranch] Rama destino a empujar.
+   * @returns {boolean} `true` si el `git push` terminó con código 0; `false` en caso contrario.
+   * @throws {Error} Si `spawnSync` no puede invocar el binario de Git.
+   */
+  push(branch = syncConfig.githubTargetBranch) {
+    const result = spawnSync(
+      "git",
+      ["push", "--force-with-lease", "-u", syncConfig.githubRemoteUrl, branch],
+      {
+        cwd: syncConfig.mirrorRepoPath,
+        shell: false,
+        stdio: "pipe",
+      },
+    );
 
-/**
- * Normaliza y ordena cronológicamente un calendario de commits de Bitbucket.
- *
- * @param {Record<string, number>} calendar Mapa de fecha (`YYYY-MM-DD`) a cantidad.
- * @returns {Array<{ date: string, count: number }>} Entradas ordenadas por fecha ascendente.
- */
-export function normalizeBitbucketCalendar(calendar) {
-  return Object.entries(calendar)
-    .map(([date, count]) => ({
-      date,
-      count: Number(count),
-    }))
-    .sort((left, right) => left.date.localeCompare(right.date));
+    if (result.error) {
+      throw result.error;
+    }
+
+    const stdout = result.stdout?.toString().trim();
+    const stderr = result.stderr?.toString().trim();
+
+    if (stdout) {
+      console.log("push stdout:", stdout);
+    }
+
+    if (stderr) {
+      console.log("push stderr:", stderr);
+    }
+
+    return result.status === 0;
+  }
 }
