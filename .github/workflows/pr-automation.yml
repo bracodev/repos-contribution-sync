@@ -1,0 +1,53 @@
+name: PR Automation
+
+on:
+  pull_request:
+    types: [opened, closed]
+
+permissions:
+  pull-requests: write
+  issues: write
+
+jobs:
+  on-opened:
+    if: github.event.action == 'opened'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assign reviewer and label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          REPO_OWNER: bracodev
+        run: |
+          if [ "$PR_AUTHOR" != "$REPO_OWNER" ]; then
+            gh pr edit "$PR_NUMBER" --add-reviewer "$REPO_OWNER" || true
+          fi
+
+          LOWER_TITLE=$(echo "$PR_TITLE" | tr '[:upper:]' '[:lower:]')
+          LABEL=""
+
+          case "$LOWER_TITLE" in
+            *docs*) LABEL="documentation" ;;
+            *fix*) LABEL="bug" ;;
+            *feat*) LABEL="enhancement" ;;
+            *refactor*) LABEL="refactor" ;;
+            *chore*) LABEL="chore" ;;
+          esac
+
+          if [ -n "$LABEL" ]; then
+            gh pr edit "$PR_NUMBER" --add-label "$LABEL" || true
+          fi
+
+  on-merged:
+    if: github.event.action == 'closed' && github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Thank contributor
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          gh pr comment "$PR_NUMBER" --body "Thanks @$PR_AUTHOR for your contribution! PR merged 🎉"
