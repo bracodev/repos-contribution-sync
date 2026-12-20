@@ -2,105 +2,210 @@ import fs from "node:fs";
 import path from "node:path";
 import { syncConfig } from "../config/sync.config.mjs";
 
-/**
- * Gestiona la persistencia y consulta del estado de fechas sincronizadas en disco.
- */
+const PROVIDER_FILE_NAMES = {
+  gitlab: "gitlab-state.json",
+  bitbucket: "bitbucket-state.json",
+  progress: "gitlab-progress.json",
+};
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function createDefaultProgressState() {
+  return {
+    cursorDate: null,
+    cursorEntryKey: null,
+    syncedContributions: 0,
+    totalKnownContributions: 0,
+    remainingContributions: 0,
+    lastRunAt: null,
+    lastBatchCount: 0,
+  };
+}
+
+function resolveInitialStateDir(stateDirOrOptions) {
+  if (isNonEmptyString(stateDirOrOptions)) {
+    return path.resolve(stateDirOrOptions.trim());
+  }
+
+  if (stateDirOrOptions && typeof stateDirOrOptions === "object") {
+    if (isNonEmptyString(stateDirOrOptions.stateDir)) {
+      return path.resolve(stateDirOrOptions.stateDir.trim());
+    }
+  }
+
+  if (isNonEmptyString(syncConfig.mirrorStateDir)) {
+    return path.resolve(syncConfig.mirrorStateDir.trim());
+  }
+
+  return path.resolve(process.cwd(), ".state");
+}
+
 export class StateManager {
-  #stateFile;
+  constructor(stateDirOrOptions) {
+    this.stateDir = resolveInitialStateDir(stateDirOrOptions);
+    const options =
+      stateDirOrOptions && typeof stateDirOrOptions === "object"
+        ? stateDirOrOptions
+        : {};
 
-  /**
-   * Crea una instancia de `StateManager`.
-   *
-   * @param {string} stateFile Ruta al archivo JSON donde se almacena el estado.
-   */
-  constructor(stateFile) {
-    this.#stateFile = stateFile;
+    this.gitlabStatePath = isNonEmptyString(options.gitlabStateFile)
+      ? path.resolve(options.gitlabStateFile.trim())
+      : path.join(this.stateDir, PROVIDER_FILE_NAMES.gitlab);
+
+    this.bitbucketStatePath = isNonEmptyString(options.bitbucketStateFile)
+      ? path.resolve(options.bitbucketStateFile.trim())
+      : path.join(this.stateDir, PROVIDER_FILE_NAMES.bitbucket);
+
+    this.progressStatePath = isNonEmptyString(options.progressStateFile)
+      ? path.resolve(options.progressStateFile.trim())
+      : path.join(this.stateDir, PROVIDER_FILE_NAMES.progress);
   }
 
-  /**
-   * Devuelve la ruta del archivo de estado asociado.
-   *
-   * @returns {string} Ruta del archivo de estado.
-   */
-  get stateFile() {
-    return this.#stateFile;
+  get gitlabState() {
+    return this.load("gitlab");
   }
 
-  /**
-   * Carga el estado desde disco; si no existe o está corrupto, devuelve un estado vacío.
-   *
-   * @returns {{ counts: Record<string, number> }} Estado persistido.
-   * @throws {Error} Si ocurre un error de E/S distinto de JSON inválido al leer el archivo.
-   */
-  load() {
-    if (!fs.existsSync(this.#stateFile)) {
-      return { counts: {} };
+  get bitbucketState() {
+    return this.load("bitbucket");
+  }
+
+  get progressState() {
+    return this.load("progress");
+  }
+
+  resolveTargetPath(target) {
+    if (target === "gitlab") {
+      return this.gitlabStatePath;
+    }
+
+    if (target === "bitbucket") {
+      return this.bitbucketStatePath;
+    }
+
+    if (target === "progress") {
+      return this.progressStatePath;
+    }
+
+    if (isNonEmptyString(target)) {
+      return path.resolve(target.trim());
+    }
+
+    return null;
+  }
+
+  load(target) {
+    const fallbackState =
+      target === "progress" ? createDefaultProgressState() : {};
+    const resolvedPath = this.resolveTargetPath(target);
+
+    if (!isNonEmptyString(resolvedPath) || !fs.existsSync(resolvedPath)) {
+      return fallbackState;
+    }
+
+    const rawContent = fs.readFileSync(resolvedPath, "utf8");
+    if (!isNonEmptyString(rawContent)) {
+      return fallbackState;
     }
 
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.#stateFile, "utf8"));
-      return parsed && typeof parsed.counts === "object"
-        ? parsed
-        : { counts: {} };
-    } catch {
-      return { counts: {} };
+      const parsedContent = JSON.parse(rawContent);
+      if (
+        parsedContent === null ||
+        typeof parsedContent !== "object" ||
+        Array.isArray(parsedContent)
+      ) {
+        return fallbackState;
+      }
+
+      if (target === "progress") {
+        return { ...createDefaultProgressState(), ...parsedContent };
+      }
+
+      return parsedContent;
+    } catch (error) {
+      throw new Error(
+        `Invalid JSON state file at ${resolvedPath}: ${error.message}`,
+      );
     }
   }
 
-  /**
-   * Guarda el estado en disco, creando los directorios intermedios si es necesario.
-   *
-   * @param {{ counts: Record<string, number> }} state Objeto de estado a persistir.
-   * @returns {void}
-   * @throws {Error} Si falla la creación del directorio o la escritura del archivo.
-   */
-  save(state) {
-    fs.mkdirSync(path.dirname(this.#stateFile), { recursive: true });
-    fs.writeFileSync(
-      this.#stateFile,
-      `${JSON.stringify(state, null, 2)}\n`,
-      "utf8",
-    );
+  save(target, data) {
+    const resolvedPath = this.resolveTargetPath(target);
+    if (!isNonEmptyString(resolvedPath)) {
+      throw new Error(
+        "StateManager.save requires a valid provider key or non-empty file path",
+      );
+    }
+
+    const parentDirectory = path.dirname(resolvedPath);
+    fs.mkdirSync(parentDirectory, { recursive: true });
+
+    const serializedData = `${JSON.stringify(data, null, 2)}\n`;
+    const tempFilePath = `${resolvedPath}.${process.pid}.tmp`;
+
+    try {
+      fs.writeFileSync(tempFilePath, serializedData, "utf8");
+      fs.renameSync(tempFilePath, resolvedPath);
+    } catch (error) {
+      if (fs.existsSync(tempFilePath)) {
+        fs.unlinkSync(tempFilePath);
+      }
+      throw error;
+    }
+
+    return resolvedPath;
   }
 
-  /**
-   * Calcula cuántas contribuciones quedan pendientes de sincronizar para una fecha.
-   *
-   * @param {string} date Fecha en formato `YYYY-MM-DD`.
-   * @param {number} totalCount Total de contribuciones reportadas para la fecha.
-   * @returns {number} Cantidad pendiente (nunca menor que 0).
-   */
-  getPending(date, totalCount) {
-    const state = this.load();
-    const syncedCount = Number(state.counts[date] || 0);
-    return Math.max(0, totalCount - syncedCount);
+  getPending(target, calendarMap) {
+    const currentState = this.load(target);
+    const pendingByDate = {};
+
+    if (!calendarMap || typeof calendarMap !== "object") {
+      return pendingByDate;
+    }
+
+    const sortedDates = Object.keys(calendarMap).sort();
+    for (const dateKey of sortedDates) {
+      const totalCount = Number(calendarMap[dateKey] ?? 0);
+      const syncedCount = Number(currentState[dateKey] ?? 0);
+      const missingCount = totalCount - syncedCount;
+
+      if (Number.isFinite(missingCount) && missingCount > 0) {
+        pendingByDate[dateKey] = missingCount;
+      }
+    }
+
+    return pendingByDate;
   }
 
-  /**
-   * Registra el total sincronizado para una fecha y persiste el estado en disco.
-   *
-   * @param {string} date Fecha en formato `YYYY-MM-DD`.
-   * @param {number} totalCount Total de contribuciones sincronizadas para la fecha.
-   * @returns {void}
-   * @throws {Error} Si falla al guardar el estado en disco.
-   */
-  markSynced(date, totalCount) {
-    const state = this.load();
-    state.counts[date] = totalCount;
-    this.save(state);
+  markSynced(target, dateKey, addedCount = 1) {
+    if (!isNonEmptyString(dateKey)) {
+      throw new Error("StateManager.markSynced requires a valid dateKey");
+    }
+
+    const increment = Number(addedCount);
+    if (!Number.isFinite(increment) || increment <= 0) {
+      throw new Error(
+        "StateManager.markSynced requires a positive numeric addedCount",
+      );
+    }
+
+    const currentState = this.load(target);
+    const previousCount = Number(currentState[dateKey] ?? 0);
+    currentState[dateKey] = previousCount + increment;
+    this.save(target, currentState);
+    return currentState;
+  }
+
+  updateProgress(patch) {
+    const currentProgress = this.load("progress");
+    const nextProgress = {
+      ...currentProgress,
+      ...(patch && typeof patch === "object" ? patch : {}),
+    };
+    this.save("progress", nextProgress);
+    return nextProgress;
   }
 }
-
-/**
- * Instancia de estado para las contribuciones sincronizadas de GitLab.
- *
- * @type {StateManager}
- */
-export const gitlabState = new StateManager(syncConfig.stateFileGitLab);
-
-/**
- * Instancia de estado para las contribuciones sincronizadas de Bitbucket.
- *
- * @type {StateManager}
- */
-export const bitbucketState = new StateManager(syncConfig.stateFileBitbucket);
