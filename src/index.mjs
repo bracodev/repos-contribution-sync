@@ -1,25 +1,35 @@
 import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
 import { GitCommander } from "./lib/git.commander.mjs";
-import { gitlabState } from "./lib/state.manager.mjs";
+import { gitlabState, bitbucketState } from "./lib/state.manager.mjs";
 import {
   fetchGitLabCalendar,
   normalizeGitLabCalendar,
 } from "./fetchers/gitlab.fetcher.mjs";
+import {
+  fetchBitbucketCommits,
+  normalizeBitbucketCalendar,
+} from "./fetchers/bitbucket.fetcher.mjs";
 
-async function syncGitLab() {
-  console.log("\n=== Syncing GitLab ===\n");
+async function syncSource(
+  sourceName,
+  fetcher,
+  normalizer,
+  stateManager,
+  commitMessage,
+) {
+  console.log(`\n=== Syncing ${sourceName} ===\n`);
 
-  const calendar = await fetchGitLabCalendar();
-  const entries = normalizeGitLabCalendar(calendar);
+  const calendar = await fetcher();
+  const entries = normalizer(calendar);
   const gitCommander = new GitCommander({
-    commitMessage: "chore: sync gitlab activity",
+    commitMessage,
     authorName: syncConfig.authorName,
   });
 
   let hasNewCommits = false;
 
   for (const entry of entries) {
-    const pendingCommits = gitlabState.getPending(entry.date, entry.count);
+    const pendingCommits = stateManager.getPending(entry.date, entry.count);
 
     if (pendingCommits > 0) {
       console.log(`Creating ${pendingCommits} commits for ${entry.date}`);
@@ -29,7 +39,7 @@ async function syncGitLab() {
       );
 
       if (isCreated) {
-        gitlabState.markSynced(entry.date, entry.count);
+        stateManager.markSynced(entry.date, entry.count);
         hasNewCommits = true;
       }
     }
@@ -39,35 +49,81 @@ async function syncGitLab() {
     const isPushed = gitCommander.push(syncConfig.targetBranch);
 
     if (!isPushed) {
-      throw new Error("Failed to push GitLab mirror commits");
+      throw new Error(`Failed to push ${sourceName} mirror commits`);
     }
 
-    console.log("\nGitLab sync complete!");
+    console.log(`\n${sourceName} sync complete!`);
   } else {
-    console.log("\nNo new GitLab commits to sync.");
+    console.log(`\nNo new ${sourceName} commits to sync.`);
   }
 }
 
 async function runCli() {
   const [target] = process.argv.slice(2);
+  const baseKeys = ["mirrorRepoPath", "authorEmail", "githubRemoteUrl"];
 
-  if (target !== "gitlab") {
-    console.log(`
-Usage: node src/index.mjs gitlab
+  switch (target) {
+    case "gitlab":
+      requireSyncConfig([...baseKeys, "gitlabUsername"]);
+      await syncSource(
+        "GitLab",
+        fetchGitLabCalendar,
+        normalizeGitLabCalendar,
+        gitlabState,
+        "chore: sync gitlab activity",
+      );
+      break;
 
-Required env vars:
-  MIRROR_REPO_PATH, AUTHOR_EMAIL, GITHUB_REMOTE_URL, GITLAB_USERNAME
-        `);
-    return;
+    case "bitbucket":
+      requireSyncConfig([
+        ...baseKeys,
+        "bitbucketUsername",
+        "bitbucketToken",
+        "bitbucketWorkspace",
+      ]);
+      await syncSource(
+        "Bitbucket",
+        fetchBitbucketCommits,
+        normalizeBitbucketCalendar,
+        bitbucketState,
+        "chore: sync bitbucket activity",
+      );
+      break;
+
+    case "all":
+      requireSyncConfig([
+        ...baseKeys,
+        "gitlabUsername",
+        "bitbucketUsername",
+        "bitbucketToken",
+        "bitbucketWorkspace",
+      ]);
+      await syncSource(
+        "GitLab",
+        fetchGitLabCalendar,
+        normalizeGitLabCalendar,
+        gitlabState,
+        "chore: sync gitlab activity",
+      );
+      await syncSource(
+        "Bitbucket",
+        fetchBitbucketCommits,
+        normalizeBitbucketCalendar,
+        bitbucketState,
+        "chore: sync bitbucket activity",
+      );
+      break;
+
+    default:
+      console.log(`
+Usage: node src/index.mjs <target>
+
+Targets:
+  gitlab    - Sync GitLab contributions
+  bitbucket - Sync Bitbucket contributions
+  all       - Sync all sources
+            `);
   }
-
-  requireSyncConfig([
-    "mirrorRepoPath",
-    "authorEmail",
-    "githubRemoteUrl",
-    "gitlabUsername",
-  ]);
-  await syncGitLab();
 }
 
 runCli();
