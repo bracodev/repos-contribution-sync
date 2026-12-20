@@ -15,10 +15,13 @@ const stateDirectory = process.env.STATE_DIR
   : path.join(process.cwd(), DEFAULT_STATE_DIR);
 
 /**
- * Configuración centralizada para la sincronización de actividad entre GitLab y GitHub.
+ * Configuración centralizada para la sincronización de actividad desde GitLab y Bitbucket hacia GitHub.
  *
  * @typedef {Object} SyncConfig
  * @property {string} gitlabUsername Nombre de usuario de GitLab a consultar.
+ * @property {string} bitbucketUsername Nombre de usuario de Bitbucket a consultar.
+ * @property {string} bitbucketToken Token o App Password de Bitbucket.
+ * @property {string} bitbucketWorkspace Workspace de Bitbucket a consultar.
  * @property {string} mirrorRepoPath Ruta absoluta al repositorio espejo local.
  * @property {string} stateDirectory Ruta absoluta al directorio donde se persiste el estado.
  * @property {string} authorEmail Correo electrónico del autor para los commits.
@@ -26,11 +29,15 @@ const stateDirectory = process.env.STATE_DIR
  * @property {string} githubRemoteUrl URL del remoto de GitHub destino.
  * @property {string} targetBranch Rama destino en el repositorio remoto.
  * @property {string} stateFileGitLab Ruta al archivo JSON de fechas sincronizadas de GitLab.
+ * @property {string} stateFileBitbucket Ruta al archivo JSON de fechas sincronizadas de Bitbucket.
  *
  * @type {SyncConfig}
  */
 export const syncConfig = {
   gitlabUsername: process.env.GITLAB_USERNAME?.trim() || "",
+  bitbucketUsername: process.env.BITBUCKET_USERNAME?.trim() || "",
+  bitbucketToken: process.env.BITBUCKET_TOKEN?.trim() || "",
+  bitbucketWorkspace: process.env.BITBUCKET_WORKSPACE?.trim() || "",
   mirrorRepoPath,
   stateDirectory,
   authorEmail: process.env.AUTHOR_EMAIL?.trim() || "",
@@ -38,6 +45,7 @@ export const syncConfig = {
   githubRemoteUrl: process.env.GITHUB_REMOTE_URL?.trim() || "",
   targetBranch: process.env.TARGET_BRANCH?.trim() || DEFAULT_BRANCH,
   stateFileGitLab: path.join(stateDirectory, "gitlab-synced-dates.json"),
+  stateFileBitbucket: path.join(stateDirectory, "bitbucket-synced-dates.json"),
 };
 
 /**
