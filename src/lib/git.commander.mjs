@@ -1,72 +1,53 @@
 import { spawnSync } from "node:child_process";
 import { syncConfig } from "../config/sync.config.mjs";
 
-const DEFAULT_COMMIT_MESSAGE = "chore: sync activity";
-
 /**
- * Ejecuta comandos Git sobre el repositorio espejo para generar y publicar commits vacíos.
+ * Ejecuta comandos Git contra el repositorio espejo configurado sin interpolación de shell.
  */
 export class GitCommander {
-  #options;
+  #repoPath;
+  #authorName;
+  #authorEmail;
+  #commitMessage;
+  #quiet;
 
-  /**
-   * Crea una instancia de `GitCommander`.
-   *
-   * @param {{ commitMessage?: string, authorName?: string }} [options] Opciones de commit.
-   */
   constructor(options = {}) {
-    this.#options = {
-      commitMessage: DEFAULT_COMMIT_MESSAGE,
-      authorName: syncConfig.mirrorAuthorName,
-      ...options,
-    };
+    this.#repoPath = options.repoPath ?? syncConfig.mirrorRepoPath;
+    this.#authorName = options.authorName ?? syncConfig.mirrorAuthorName;
+    this.#authorEmail = options.authorEmail ?? syncConfig.mirrorAuthorEmail;
+    this.#commitMessage = options.commitMessage ?? "chore: sync contributions";
+    this.#quiet =
+      options.quiet ??
+      (process.env.GIT_SYNC_QUIET === "1" || process.env.MIRROR_QUIET === "1");
   }
 
-  /**
-   * Crea una cantidad dada de commits vacíos con fecha de autor y committer fijada.
-   *
-   * @param {string} date Fecha base (`YYYY-MM-DD` o ISO 8601) para los commits.
-   * @param {number} count Número de commits vacíos a crear.
-   * @returns {boolean} `true` si todos los commits se crearon correctamente; `false` en caso contrario.
-   * @throws {Error} Si `spawnSync` no puede invocar el binario de Git.
-   */
   createEmptyCommits(date, count) {
-    const isoDate = date.includes("T") ? date : `${date}T12:00:00Z`;
+    const total = Number(count);
+    if (!Number.isInteger(total) || total <= 0) {
+      return false;
+    }
 
-    for (let index = 0; index < count; index += 1) {
+    for (let index = 0; index < total; index += 1) {
       const result = spawnSync(
         "git",
-        [
-          "-c",
-          `user.email=${syncConfig.mirrorAuthorEmail}`,
-          "-c",
-          `user.name=${this.#options.authorName}`,
-          "commit",
-          "--allow-empty",
-          "-m",
-          this.#options.commitMessage,
-        ],
+        ["commit", "--allow-empty", "-m", this.#commitMessage],
         {
-          cwd: syncConfig.mirrorRepoPath,
-          shell: false,
+          cwd: this.#repoPath,
+          encoding: "utf8",
+          stdio: this.#quiet ? "ignore" : "pipe",
           env: {
             ...process.env,
-            GIT_AUTHOR_DATE: isoDate,
-            GIT_COMMITTER_DATE: isoDate,
+            GIT_AUTHOR_NAME: this.#authorName,
+            GIT_AUTHOR_EMAIL: this.#authorEmail,
+            GIT_AUTHOR_DATE: `${date}T12:00:00`,
+            GIT_COMMITTER_NAME: this.#authorName,
+            GIT_COMMITTER_EMAIL: this.#authorEmail,
+            GIT_COMMITTER_DATE: `${date}T12:00:00`,
           },
-          stdio: "pipe",
         },
       );
 
-      if (result.error) {
-        throw result.error;
-      }
-
       if (result.status !== 0) {
-        console.error(
-          `commit ${index} error:`,
-          result.stderr?.toString().trim(),
-        );
         return false;
       }
     }
@@ -74,37 +55,24 @@ export class GitCommander {
     return true;
   }
 
-  /**
-   * Publica la rama indicada al remoto de GitHub usando `--force-with-lease`.
-   *
-   * @param {string} [branch=syncConfig.githubTargetBranch] Rama destino a empujar.
-   * @returns {boolean} `true` si el `git push` terminó con código 0; `false` en caso contrario.
-   * @throws {Error} Si `spawnSync` no puede invocar el binario de Git.
-   */
   push(branch = syncConfig.githubTargetBranch) {
-    const result = spawnSync(
-      "git",
-      ["push", "--force-with-lease", "-u", syncConfig.githubRemoteUrl, branch],
-      {
-        cwd: syncConfig.mirrorRepoPath,
-        shell: false,
-        stdio: "pipe",
-      },
-    );
+    const args = this.#quiet
+      ? ["push", "--quiet", "--force-with-lease", "origin", branch]
+      : ["push", "--force-with-lease", "origin", branch];
 
-    if (result.error) {
-      throw result.error;
-    }
+    const result = spawnSync("git", args, {
+      cwd: this.#repoPath,
+      encoding: "utf8",
+      stdio: this.#quiet ? "ignore" : "pipe",
+    });
 
-    const stdout = result.stdout?.toString().trim();
-    const stderr = result.stderr?.toString().trim();
-
-    if (stdout) {
-      console.log("push stdout:", stdout);
-    }
-
-    if (stderr) {
-      console.log("push stderr:", stderr);
+    if (!this.#quiet) {
+      if (result.stdout) {
+        process.stdout.write(`push stdout: ${result.stdout}`);
+      }
+      if (result.stderr) {
+        process.stderr.write(`push stderr: ${result.stderr}`);
+      }
     }
 
     return result.status === 0;
