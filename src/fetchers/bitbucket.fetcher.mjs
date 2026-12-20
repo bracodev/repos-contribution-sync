@@ -1,42 +1,88 @@
 import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
 
-async function fetchAllPages(initialUrl, authHeader) {
-  const results = [];
+const BITBUCKET_API_BASE = "https://api.bitbucket.org/2.0";
+
+function buildAuthHeaders() {
+  const token = syncConfig.bitbucketToken.trim();
+  const username = syncConfig.bitbucketUsername.trim();
+  const authMode = process.env.BITBUCKET_AUTH_MODE?.trim().toLowerCase();
+
+  if (
+    authMode === "bearer" ||
+    token.startsWith("ATAT") ||
+    token.startsWith("ATBB")
+  ) {
+    return {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+    };
+  }
+
+  if (authMode === "basic" && username) {
+    const basic = Buffer.from(`${username}:${token}`, "utf8").toString(
+      "base64",
+    );
+    return {
+      Authorization: `Basic ${basic}`,
+      Accept: "application/json",
+    };
+  }
+
+  if (username) {
+    const basic = Buffer.from(`${username}:${token}`, "utf8").toString(
+      "base64",
+    );
+    return {
+      Authorization: `Basic ${basic}`,
+      Accept: "application/json",
+    };
+  }
+
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+  };
+}
+
+async function fetchJsonWithAuthFallback(url) {
+  const response = await fetch(url, { headers: buildAuthHeaders() });
+
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(
+      `Bitbucket API error (${response.status}): ${url}${body ? ` - ${body}` : ""}`,
+    );
+  }
+
+  return response.json();
+}
+
+async function fetchAllPages(initialUrl) {
+  const items = [];
   let nextUrl = initialUrl;
 
   while (nextUrl) {
-    const response = await fetch(nextUrl, {
-      headers: {
-        Authorization: authHeader,
-        Accept: "application/json",
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Bitbucket API error (${response.status}): ${nextUrl}`);
+    const payload = await fetchJsonWithAuthFallback(nextUrl);
+    if (Array.isArray(payload.values)) {
+      items.push(...payload.values);
     }
-
-    const payload = await response.json();
-
-    if (Array.isArray(payload?.values)) {
-      results.push(...payload.values);
-    }
-
-    nextUrl =
-      typeof payload?.next === "string" && payload.next.length > 0
-        ? payload.next
-        : null;
+    nextUrl = payload.next || null;
   }
 
-  return results;
+  return items;
 }
 
-/**
- * Obtiene el conteo de commits por fecha (`YYYY-MM-DD`) en todos los repositorios de un workspace de Bitbucket.
- *
- * @returns {Promise<Record<string, number>>} Mapa de fecha a cantidad de commits.
- * @throws {Error} Si falta configuración requerida o falla la API de Bitbucket.
- */
+function toIsoDate(value) {
+  if (!value) {
+    return null;
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return parsed.toISOString().slice(0, 10);
+}
+
 export async function fetchBitbucketCommits() {
   requireSyncConfig([
     "bitbucketUsername",
@@ -44,61 +90,46 @@ export async function fetchBitbucketCommits() {
     "bitbucketWorkspace",
   ]);
 
-  const credentials = Buffer.from(
-    `${syncConfig.bitbucketUsername}:${syncConfig.bitbucketToken}`,
-  ).toString("base64");
-  const authHeader = `Basic ${credentials}`;
   const workspace = encodeURIComponent(syncConfig.bitbucketWorkspace);
-
   const repositories = await fetchAllPages(
-    `https://api.bitbucket.org/2.0/repositories/${workspace}?pagelen=100`,
-    authHeader,
+    `${BITBUCKET_API_BASE}/repositories/${workspace}?pagelen=100`,
   );
 
-  /** @type {Record<string, number>} */
   const calendar = {};
 
   for (const repository of repositories) {
-    const repoPath = repository?.full_name
-      ? repository.full_name
-          .split("/")
-          .map((segment) => encodeURIComponent(segment))
-          .join("/")
-      : "";
-
-    if (!repoPath) {
+    const fullName = repository?.full_name;
+    if (!fullName) {
       continue;
     }
 
+    const encodedRepo = fullName
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+
     const commits = await fetchAllPages(
-      `https://api.bitbucket.org/2.0/repositories/${repoPath}/commits?pagelen=100`,
-      authHeader,
+      `${BITBUCKET_API_BASE}/repositories/${encodedRepo}/commits?pagelen=100`,
     );
 
     for (const commit of commits) {
-      if (typeof commit?.date !== "string" || commit.date.length < 10) {
+      const date = toIsoDate(commit?.date);
+      if (!date) {
         continue;
       }
-
-      const activityDate = commit.date.slice(0, 10);
-      calendar[activityDate] = (calendar[activityDate] || 0) + 1;
+      calendar[date] = (calendar[date] || 0) + 1;
     }
   }
 
   return calendar;
 }
 
-/**
- * Normaliza y ordena cronológicamente un calendario de commits de Bitbucket.
- *
- * @param {Record<string, number>} calendar Mapa de fecha (`YYYY-MM-DD`) a cantidad.
- * @returns {Array<{ date: string, count: number }>} Entradas ordenadas por fecha ascendente.
- */
 export function normalizeBitbucketCalendar(calendar) {
-  return Object.entries(calendar)
+  return Object.entries(calendar || {})
     .map(([date, count]) => ({
       date,
-      count: Number(count),
+      count: Number(count) || 0,
     }))
+    .filter((entry) => entry.count > 0)
     .sort((left, right) => left.date.localeCompare(right.date));
 }
