@@ -91,4 +91,16 @@ export class StateManager {
   }
 }
 
+/**
+ * Instancia de estado para las contribuciones sincronizadas de GitLab.
+ *
+ * @type {StateManager}
+ */
 export const gitlabState = new StateManager(syncConfig.stateFileGitLab);
+
+/**
+ * Instancia de estado para las contribuciones sincronizadas de Bitbucket.
+ *
+ * @type {StateManager}
+ */
+export const bitbucketState = new StateManager(syncConfig.stateFileBitbucket);
