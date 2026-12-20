@@ -52,7 +52,12 @@ BITBUCKET_WORKSPACE=your_bitbucket_workspace
 BITBUCKET_TOKEN=your_bitbucket_app_password
 ```
 
-For isolated local or remote verification, `.env.sandbox` is used by `npm run sandbox:create`, `npm run sandbox:destroy`, `npm run sandbox:remote`, and `npm run test:sandbox`.
+For isolated local or remote verification, `.env.sandbox` is used by `npm run sandbox:create`, `npm run sandbox:destroy`, `npm run sandbox:remote`, `npm run test:sandbox`, and `npm run test:remote`.
+
+### Control Flags and Quiet Output
+
+- `GIT_SYNC_QUIET=1` (or `MIRROR_QUIET=1`): silences `git push` / `git fetch` output in `GitCommander` and test scripts to keep console output clean.
+- `RUN_REMOTE_SANDBOX_TEST=1`: enables the opt-in `tests/sandbox.remote.test.mjs` check against the configured remote test repository.
 
 ### SSH / GitHub Access
 
@@ -91,8 +96,9 @@ crontab -e
 ## Tests and Sandbox
 
 ```bash
-npm test              # Unit and smoke tests via node:test
-npm run test:sandbox  # Sandbox lifecycle tests using .env.sandbox
+npm test              # Unit and smoke tests with per-repo and consolidated metrics
+npm run test:sandbox  # Sandbox lifecycle tests using .env.sandbox (isolated bare remote)
+npm run test:remote   # Opt-in verification against the GitHub test repository
 npm run sandbox:create
 npm run sandbox:destroy
 npm run sandbox:remote
@@ -133,11 +139,13 @@ npm run sandbox:remote
 │   └── index.mjs
 ├── tests/
 │   ├── helpers/
+│   │   ├── metrics.reporter.mjs
 │   │   └── temp-git.helper.mjs
 │   ├── cli.smoke.test.mjs
 │   ├── fetchers.test.mjs
 │   ├── git.commander.test.mjs
 │   ├── sandbox.lifecycle.test.mjs
+│   ├── sandbox.remote.test.mjs
 │   └── state.manager.test.mjs
 ├── .env.sandbox
 ├── .gitignore

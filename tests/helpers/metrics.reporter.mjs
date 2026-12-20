@@ -3,14 +3,17 @@ const metricsStore = {
   remotePushes: [],
 };
 
+/**
+ * Registra métricas acumuladas de contribuciones por repositorio y envíos remotos en pruebas.
+ */
 export function resetMetrics() {
   metricsStore.byRepo.clear();
   metricsStore.remotePushes.length = 0;
 }
 
 export function recordRepoContributions(repoKey, count) {
-  const currentCount = metricsStore.byRepo.get(repoKey) ?? 0;
-  metricsStore.byRepo.set(repoKey, currentCount + Number(count || 0));
+  const current = metricsStore.byRepo.get(repoKey) ?? 0;
+  metricsStore.byRepo.set(repoKey, current + Number(count || 0));
 }
 
 export function recordRemotePush({ target, branch, commitsPushed, remoteSha }) {
@@ -25,11 +28,11 @@ export function recordRemotePush({ target, branch, commitsPushed, remoteSha }) {
 export function buildMetricsSummary() {
   const repos = Object.fromEntries(metricsStore.byRepo.entries());
   const totalContributions = Array.from(metricsStore.byRepo.values()).reduce(
-    (acc, value) => acc + value,
+    (sum, count) => sum + count,
     0,
   );
   const totalPushedCommits = metricsStore.remotePushes.reduce(
-    (acc, item) => acc + item.commitsPushed,
+    (sum, item) => sum + item.commitsPushed,
     0,
   );
 

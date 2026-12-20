@@ -52,7 +52,12 @@ BITBUCKET_WORKSPACE=tu_workspace_bitbucket
 BITBUCKET_TOKEN=tu_token_o_app_password
 ```
 
-Para pruebas aisladas locales o remotas existe `.env.sandbox` (usado por `npm run sandbox:create`, `npm run sandbox:destroy`, `npm run sandbox:remote` y `npm run test:sandbox`).
+Para pruebas aisladas locales o remotas existe `.env.sandbox` (usado por `npm run sandbox:create`, `npm run sandbox:destroy`, `npm run sandbox:remote`, `npm run test:sandbox` y `npm run test:remote`).
+
+### Variables de control y salida silenciosa
+
+- `GIT_SYNC_QUIET=1` (o `MIRROR_QUIET=1`): silencia la salida de `git push` / `git fetch` en `GitCommander` y en los scripts de prueba para evitar ruido en consola.
+- `RUN_REMOTE_SANDBOX_TEST=1`: habilita la prueba opt-in `tests/sandbox.remote.test.mjs` contra el repositorio remoto de pruebas configurado.
 
 ### Acceso SSH / GitHub
 
@@ -91,8 +96,9 @@ crontab -e
 ## Pruebas y Sandbox
 
 ```bash
-npm test              # Suite unitaria y smoke con node:test
-npm run test:sandbox  # Ciclo de vida del sandbox con .env.sandbox
+npm test              # Suite unitaria y smoke con métricas por repo y total consolidado
+npm run test:sandbox  # Ciclo de vida del sandbox con .env.sandbox (remoto bare aislado)
+npm run test:remote   # Verificación opt-in contra el repo remoto de pruebas en GitHub
 npm run sandbox:create
 npm run sandbox:destroy
 npm run sandbox:remote
@@ -133,11 +139,13 @@ npm run sandbox:remote
 │   └── index.mjs
 ├── tests/
 │   ├── helpers/
+│   │   ├── metrics.reporter.mjs
 │   │   └── temp-git.helper.mjs
 │   ├── cli.smoke.test.mjs
 │   ├── fetchers.test.mjs
 │   ├── git.commander.test.mjs
 │   ├── sandbox.lifecycle.test.mjs
+│   ├── sandbox.remote.test.mjs
 │   └── state.manager.test.mjs
 ├── .env.sandbox
 ├── .gitignore
