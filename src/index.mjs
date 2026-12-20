@@ -1,4 +1,4 @@
-import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
+import { requireSyncConfig, syncConfig } from "./config/sync.config.mjs";
 import { GitCommander } from "./lib/git.commander.mjs";
 import { gitlabState, bitbucketState } from "./lib/state.manager.mjs";
 import {
