@@ -18,14 +18,22 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(__dirname, "..");
 const logDir = join(projectRoot, "logs");
 const logFile = join(logDir, "sync.log");
-const stateDir = process.env.STATE_DIR
-  ? resolve(projectRoot, process.env.STATE_DIR)
-  : join(projectRoot, ".state");
-const lockFile = join(stateDir, "sync.lock");
 const envFile = join(projectRoot, ".env");
 const scriptPath = join(projectRoot, "src", "index.mjs");
 
-loadEnv({ path: envFile });
+const envPath =
+  process.env.DOTENV_CONFIG_PATH === "/dev/null" ? "/dev/null" : envFile;
+
+if (envPath !== "/dev/null") {
+  loadEnv({ path: envPath });
+}
+
+const rawStateDir =
+  process.env.MIRROR_STATE_DIR?.trim() ||
+  process.env.STATE_DIR?.trim() ||
+  ".state";
+const stateDir = resolve(projectRoot, rawStateDir);
+const lockFile = join(stateDir, "sync.lock");
 
 const args = process.argv.slice(2);
 
@@ -60,9 +68,15 @@ const releaseLock = () => {
   }
 };
 
+if (!acquireLock()) {
+  writeLog("SKIPPED: another sync process is already running");
+  process.exit(1);
+}
+
 const mirrorPath = process.env.MIRROR_REPO_PATH?.trim() || "";
 
 if (!mirrorPath) {
+  releaseLock();
   writeLog("ERROR: MIRROR_REPO_PATH not configured in .env");
   console.log(
     "\nPlease create .env with:\n  MIRROR_REPO_PATH=/path/to/mirror-repo",
@@ -77,11 +91,6 @@ if (!existsSync(resolvedMirrorPath)) {
   mkdirSync(resolvedMirrorPath, { recursive: true });
 }
 
-if (!acquireLock()) {
-  writeLog("SKIPPED: another sync process is already running");
-  process.exit(1);
-}
-
 writeLog(`Starting sync: ${args.join(" ") || "all"}`);
 
 const child = spawn(process.execPath, [scriptPath, ...args], {
@@ -90,6 +99,7 @@ const child = spawn(process.execPath, [scriptPath, ...args], {
   env: {
     ...process.env,
     MIRROR_REPO_PATH: resolvedMirrorPath,
+    MIRROR_STATE_DIR: stateDir,
   },
 });
 

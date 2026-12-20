@@ -1,12 +1,12 @@
-# GitLab Contribution Sync
+# Repos Contribution Sync
 
-Sincroniza tu actividad de contribuciones de GitLab a un repositorio git local creando commits vacíos con las fechas correspondientes.
+Sincroniza tu actividad de contribuciones de GitLab y Bitbucket a un repositorio Git local creando commits vacíos con las fechas correspondientes para reflejar tu historial en repositorios espejo (por ejemplo, en GitHub).
 
 ## Qué hace
 
-Esta herramienta obtiene tu historial de contribuciones de GitLab y crea commits vacíos en un repositorio espejo con fechas que coinciden con tu actividad real. Esto te permite mostrar tu cantidad total de contribuciones en plataformas como GitHub.
+Esta herramienta obtiene tu historial de contribuciones desde GitLab y/o Bitbucket y crea commits vacíos en un repositorio espejo con fechas que coinciden con tu actividad real.
 
-Por ejemplo, si hiciste 5 contribuciones en GitLab el 8 de diciembre de 2024, la herramienta crea 5 commits vacíos fechados el 8 de diciembre de 2024 en tu repositorio espejo.
+Por ejemplo, si realizaste 5 contribuciones en GitLab el 8 de diciembre de 2024, la herramienta crea 5 commits vacíos fechados el 8 de diciembre de 2024 en el repositorio configurado en `MIRROR_REPO_PATH`.
 
 ## Inicio rápido
 
@@ -14,104 +14,138 @@ Por ejemplo, si hiciste 5 contribuciones en GitLab el 8 de diciembre de 2024, la
 # Instalar dependencias
 npm install
 
-# Ejecutar sincronización
-node src/index.mjs gitlab
+# Ejecutar sincronización unificada (GitLab + Bitbucket)
+npm run start
+
+# O ejecutar por proveedor
+npm run sync:gitlab
+npm run sync:bitbucket
+npm run sync:all
 ```
 
 ## Uso
 
 ```bash
-node src/index.mjs gitlab     # Sincronizar contribuciones de GitLab
+node src/index.mjs gitlab      # Sincronizar contribuciones de GitLab
+node src/index.mjs bitbucket   # Sincronizar contribuciones de Bitbucket
+node src/index.mjs all         # Sincronizar ambos proveedores
+node bin/sync all              # Runner con lockfile atómico (apto para cron)
 ```
 
 ## Configuración
 
-Crea un archivo `.env` en la raíz del proyecto (cargado por `config/sync.config.mjs`):
+Crea un archivo `.env` en la raíz del proyecto (cargado por `src/config/sync.config.mjs`):
 
 ```env
 MIRROR_REPO_PATH=/ruta/al/repo-espejo
-AUTHOR_EMAIL=you@example.com
-STATE_DIR=.state
-AUTHOR_NAME=your_name
-TARGET_BRANCH=main
+MIRROR_STATE_DIR=.state
+MIRROR_AUTHOR_NAME=tu_nombre
+MIRROR_AUTHOR_EMAIL=tu@correo.com
 
-GITLAB_USERNAME=your_gitlab_username
+GITHUB_REMOTE_URL=git@github.com:tu-usuario/repo-espejo.git
+GITHUB_TARGET_BRANCH=main
 
-GITHUB_REMOTE_URL=git@github.com:your-username/mirror-repo.git
+GITLAB_USERNAME=tu_usuario_gitlab
 
-BITBUCKET_USERNAME=your_bitbucket_username
-BITBUCKET_WORKSPACE=your_bitbucket_workspace
-BITBUCKET_TOKEN=your_bitbucket_app_password
+BITBUCKET_USERNAME=tu_usuario_bitbucket
+BITBUCKET_WORKSPACE=tu_workspace_bitbucket
+BITBUCKET_TOKEN=tu_token_o_app_password
 ```
 
-### Generar un Token de Acceso Personal de GitHub
+Para pruebas aisladas locales o remotas existe `.env.sandbox` (usado por `npm run sandbox:create`, `npm run sandbox:destroy`, `npm run sandbox:remote` y `npm run test:sandbox`).
 
-1. Ve a GitHub → Configuración → Configuración de desarrollo → Tokens de acceso personal → Tokens (clásico)
-2. Genera un nuevo token con alcance `repo`
-3. Usa el formato: `git@github.com:your-username/mirror-repo.git`
+### Acceso SSH / GitHub
+
+1. Configura tu clave SSH en GitHub o un token con alcance `repo` si usas HTTPS.
+2. Usa el formato SSH en `GITHUB_REMOTE_URL`: `git@github.com:tu-usuario/repo-espejo.git`.
 
 ## Configuración del Repositorio Espejo
 
-La herramienta espera un repositorio git local válido en `MIRROR_REPO_PATH`:
+La herramienta espera un repositorio Git local válido en `MIRROR_REPO_PATH`:
 
 ```bash
 mkdir -p /ruta/al/repo-espejo
 cd /ruta/al/repo-espejo
-git init
-git remote add origin git@github.com:your-username/mirror-repo.git
+git init -b main
+git remote add origin git@github.com:tu-usuario/repo-espejo.git
 git config user.name "Tu Nombre"
-git config user.email "you@example.com"
-# Haz al menos un commit inicial
+git config user.email "tu@correo.com"
 echo "# Espejo" > README.md
-git add .
-git commit -m "commit inicial"
+git add README.md
+git commit -m "chore: init mirror"
 git push -u origin main
 ```
 
 ## Ejemplo de Cron Job
 
-Para ejecutar diariamente a las 8 AM:
+Para ejecutar diariamente a las 8:00 AM usando el runner con lockfile (`sync.lock`):
 
 ```bash
-# Editar crontab
 crontab -e
+```
 
-# Añadir esta línea
-0 8 * * * cd /ruta/al/proyecto && node src/index.mjs gitlab >> /dev/null 2>&1
+```cron
+0 8 * * * cd /ruta/al/proyecto && /usr/bin/npm run sync:all >> logs/sync.log 2>&1
+```
+
+## Pruebas y Sandbox
+
+```bash
+npm test              # Suite unitaria y smoke con node:test
+npm run test:sandbox  # Ciclo de vida del sandbox con .env.sandbox
+npm run sandbox:create
+npm run sandbox:destroy
+npm run sandbox:remote
 ```
 
 ## Archivos de Salida
 
-- `.state/gitlab-synced-dates.json` (dentro de `STATE_DIR`, por defecto `.state` en la raíz del proyecto) - Controla la cantidad de commits de GitLab sincronizados por fecha
+- `<MIRROR_STATE_DIR>/gitlab-synced-dates.json` — Controla commits sincronizados de GitLab por fecha.
+- `<MIRROR_STATE_DIR>/bitbucket-synced-dates.json` — Controla commits sincronizados de Bitbucket por fecha.
+- `<MIRROR_STATE_DIR>/sync.lock` — Lockfile atómico creado por `bin/sync` para evitar ejecuciones solapadas.
 
 ## Requisitos
 
-- Node.js 18+
+- Node.js 18+ (probado con Node.js v26.15.0 ESM)
 - Git
-- Repositorio git válido en `MIRROR_REPO_PATH` con `user.name` y `user.email` configurados
-- Conexión a internet para obtener datos de la API de GitLab
+- Repositorio Git válido en `MIRROR_REPO_PATH` con `user.name` y `user.email` configurados
+- Conexión a internet para consultar las APIs de GitLab y/o Bitbucket
 
 ## Estructura del Proyecto
 
 ```text
-├── config/
-│   └── sync.config.mjs        # Configuración de entorno y sincronización
+├── bin/
+│   └── sync
+├── logs/
+├── scripts/
+│   ├── create-sandbox.sh
+│   ├── destroy-sandbox.sh
+│   └── remote-sandbox.sh
 ├── src/
-│   ├── index.mjs              # Punto de entrada CLI
+│   ├── config/
+│   │   └── sync.config.mjs
+│   ├── fetchers/
+│   │   ├── bitbucket.fetcher.mjs
+│   │   └── gitlab.fetcher.mjs
 │   ├── lib/
-│   │   ├── git.commander.mjs  # Operaciones git
-│   │   └── state.manager.mjs  # Persistencia del estado de sincronización
-│   └── fetchers/
-│       └── gitlab.fetcher.mjs # Obtención de datos desde la API de GitLab
-├── .env                       # Configuración (no en git)
+│   │   ├── git.commander.mjs
+│   │   └── state.manager.mjs
+│   └── index.mjs
+├── tests/
+│   ├── helpers/
+│   │   └── temp-git.helper.mjs
+│   ├── cli.smoke.test.mjs
+│   ├── fetchers.test.mjs
+│   ├── git.commander.test.mjs
+│   ├── sandbox.lifecycle.test.mjs
+│   └── state.manager.test.mjs
+├── .env.sandbox
 ├── .gitignore
 ├── package.json
 ├── README.md
 ├── README.es.md
-├── LICENSE                    # Licencia MIT
-└── CONTRIBUTING.md            # Guía de contribuciones
+├── LICENSE
+└── CONTRIBUTING.md
 ```
-
----
 
 [Licencia](LICENSE) · [Contribuciones](CONTRIBUTING.md)

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { syncConfig } from "../../config/sync.config.mjs";
+import { syncConfig } from "../config/sync.config.mjs";
 
 /**
  * Gestiona la persistencia y consulta del estado de fechas sincronizadas en disco.

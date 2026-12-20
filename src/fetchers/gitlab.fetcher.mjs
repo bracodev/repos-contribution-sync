@@ -1,4 +1,4 @@
-import { requireSyncConfig, syncConfig } from "../../config/sync.config.mjs";
+import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
 
 /**
  * Obtiene el calendario público de contribuciones del usuario configurado en GitLab.

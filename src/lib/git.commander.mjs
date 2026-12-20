@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { syncConfig } from "../../config/sync.config.mjs";
+import { syncConfig } from "../config/sync.config.mjs";
 
 const DEFAULT_COMMIT_MESSAGE = "chore: sync activity";
 

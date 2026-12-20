@@ -10,13 +10,28 @@
   "scripts": {
     "postinstall": "chmod +x bin/sync",
     "preinstall": "test -d .git || echo 'Warning: not a git repo'",
-    "start": "bin/sync all",
-    "sync": "bin/sync",
-    "sync:gitlab": "bin/sync gitlab",
-    "sync:bitbucket": "bin/sync bitbucket",
-    "sync:all": "bin/sync all"
+    "start": "node bin/sync all",
+    "sync": "node bin/sync",
+    "sync:gitlab": "node bin/sync gitlab",
+    "sync:bitbucket": "node bin/sync bitbucket",
+    "sync:all": "node bin/sync all",
+    "test": "DOTENV_CONFIG_PATH=/dev/null GIT_SYNC_QUIET=1 node --test tests/*.test.mjs",
+    "test:sandbox": "DOTENV_CONFIG_PATH=/dev/null GIT_SYNC_QUIET=1 node --test tests/sandbox.lifecycle.test.mjs",
+    "test:remote": "RUN_REMOTE_SANDBOX_TEST=1 DOTENV_CONFIG_PATH=/dev/null GIT_SYNC_QUIET=1 node --test tests/sandbox.remote.test.mjs",
+    "sandbox:create": "bash scripts/create-sandbox.sh .env.sandbox",
+    "sandbox:destroy": "bash scripts/destroy-sandbox.sh .env.sandbox",
+    "sandbox:remote": "bash scripts/remote-sandbox.sh .env.sandbox"
   },
-  "keywords": ["gitlab", "bitbucket", "github", "contributions", "sync", "calendar", "automated-commits", "productivity"],
+  "keywords": [
+    "gitlab",
+    "bitbucket",
+    "github",
+    "contributions",
+    "sync",
+    "calendar",
+    "automated-commits",
+    "productivity"
+  ],
   "license": "MIT",
   "dependencies": {
     "dotenv": "^18.0.10"
