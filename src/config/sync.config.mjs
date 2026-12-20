@@ -14,6 +14,21 @@ const stateDirectory = process.env.STATE_DIR
   ? path.resolve(process.env.STATE_DIR)
   : path.join(process.cwd(), DEFAULT_STATE_DIR);
 
+/**
+ * Configuración centralizada para la sincronización de actividad entre GitLab y GitHub.
+ *
+ * @typedef {Object} SyncConfig
+ * @property {string} gitlabUsername Nombre de usuario de GitLab a consultar.
+ * @property {string} mirrorRepoPath Ruta absoluta al repositorio espejo local.
+ * @property {string} stateDirectory Ruta absoluta al directorio donde se persiste el estado.
+ * @property {string} authorEmail Correo electrónico del autor para los commits.
+ * @property {string} authorName Nombre del autor para los commits.
+ * @property {string} githubRemoteUrl URL del remoto de GitHub destino.
+ * @property {string} targetBranch Rama destino en el repositorio remoto.
+ * @property {string} stateFileGitLab Ruta al archivo JSON de fechas sincronizadas de GitLab.
+ *
+ * @type {SyncConfig}
+ */
 export const syncConfig = {
   gitlabUsername: process.env.GITLAB_USERNAME?.trim() || "",
   mirrorRepoPath,
@@ -25,6 +40,13 @@ export const syncConfig = {
   stateFileGitLab: path.join(stateDirectory, "gitlab-synced-dates.json"),
 };
 
+/**
+ * Valida que las claves requeridas existan y tengan un valor no vacío en `syncConfig`.
+ *
+ * @param {Array<keyof SyncConfig>} keys Lista de claves de configuración obligatorias.
+ * @returns {void}
+ * @throws {Error} Si falta alguna clave requerida en `syncConfig`.
+ */
 export function requireSyncConfig(keys) {
   const missingKeys = keys.filter((key) => !syncConfig[key]);
 
