@@ -3,9 +3,17 @@ import { syncConfig } from "../../config/sync.config.mjs";
 
 const DEFAULT_COMMIT_MESSAGE = "chore: sync gitlab activity";
 
+/**
+ * Ejecuta comandos Git sobre el repositorio espejo para generar y publicar commits vacíos.
+ */
 export class GitCommander {
   #options;
 
+  /**
+   * Crea una instancia de `GitCommander`.
+   *
+   * @param {{ commitMessage?: string, authorName?: string }} [options] Opciones de commit.
+   */
   constructor(options = {}) {
     this.#options = {
       commitMessage: DEFAULT_COMMIT_MESSAGE,
@@ -14,6 +22,14 @@ export class GitCommander {
     };
   }
 
+  /**
+   * Crea una cantidad dada de commits vacíos con fecha de autor y committer fijada.
+   *
+   * @param {string} date Fecha base (`YYYY-MM-DD` o ISO 8601) para los commits.
+   * @param {number} count Número de commits vacíos a crear.
+   * @returns {boolean} `true` si todos los commits se crearon correctamente; `false` en caso contrario.
+   * @throws {Error} Si `spawnSync` no puede invocar el binario de Git.
+   */
   createEmptyCommits(date, count) {
     const isoDate = date.includes("T") ? date : `${date}T12:00:00Z`;
 
@@ -54,6 +70,13 @@ export class GitCommander {
     return true;
   }
 
+  /**
+   * Publica la rama indicada al remoto de GitHub usando `--force-with-lease`.
+   *
+   * @param {string} [branch=syncConfig.targetBranch] Rama destino a empujar.
+   * @returns {boolean} `true` si el `git push` terminó con código 0; `false` en caso contrario.
+   * @throws {Error} Si `spawnSync` no puede invocar el binario de Git.
+   */
   push(branch = syncConfig.targetBranch) {
     const result = spawnSync(
       "git",
