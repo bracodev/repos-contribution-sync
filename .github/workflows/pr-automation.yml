@@ -34,6 +34,7 @@ jobs:
             *feat*) LABEL="enhancement" ;;
             *refactor*) LABEL="refactor" ;;
             *chore*) LABEL="chore" ;;
+            *ci*) LABEL="ci" ;;
           esac
 
           if [ -n "$LABEL" ]; then
