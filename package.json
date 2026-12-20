@@ -16,7 +16,7 @@
     "sync:bitbucket": "bin/sync bitbucket",
     "sync:all": "bin/sync all"
   },
-  "keywords": ["gitlab", "bitbucket", "contributions", "sync"],
+  "keywords": ["gitlab", "bitbucket", "github", "contributions", "sync", "calendar", "automated-commits", "productivity"],
   "license": "MIT",
   "dependencies": {
     "dotenv": "^18.0.10"
