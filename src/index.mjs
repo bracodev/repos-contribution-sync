@@ -23,7 +23,7 @@ async function syncSource(
   const entries = normalizer(calendar);
   const gitCommander = new GitCommander({
     commitMessage,
-    authorName: syncConfig.authorName,
+    authorName: syncConfig.mirrorAuthorName,
   });
 
   let hasNewCommits = false;
@@ -46,7 +46,7 @@ async function syncSource(
   }
 
   if (hasNewCommits) {
-    const isPushed = gitCommander.push(syncConfig.targetBranch);
+    const isPushed = gitCommander.push(syncConfig.githubTargetBranch);
 
     if (!isPushed) {
       throw new Error(`Failed to push ${sourceName} mirror commits`);
@@ -60,7 +60,7 @@ async function syncSource(
 
 async function runCli() {
   const [target] = process.argv.slice(2);
-  const baseKeys = ["mirrorRepoPath", "authorEmail", "githubRemoteUrl"];
+  const baseKeys = ["mirrorRepoPath", "mirrorAuthorEmail", "githubRemoteUrl"];
 
   switch (target) {
     case "gitlab":
