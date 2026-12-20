@@ -122,7 +122,7 @@ Targets:
   gitlab    - Sync GitLab contributions
   bitbucket - Sync Bitbucket contributions
   all       - Sync all sources
-            `);
+      `);
   }
 }
 
