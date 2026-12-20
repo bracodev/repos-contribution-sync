@@ -1,4 +1,4 @@
-import { requireSyncConfig, syncConfig } from "../../config/sync.config.mjs";
+import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
 
 async function fetchAllPages(initialUrl, authHeader) {
   const results = [];
