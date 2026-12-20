@@ -21,8 +21,8 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           REPO_OWNER: bracodev
         run: |
-          if [ "$PR_AUTHOR" != "$REPO_OWNER" ]; then
-            gh pr edit "$PR_NUMBER" --add-reviewer "$REPO_OWNER" || true
+          if [ "$PR_AUTHOR" != "bracodev" ]; then
+            gh pr edit "$PR_NUMBER" --add-reviewer bracodev || true
           fi
 
           LOWER_TITLE=$(echo "$PR_TITLE" | tr '[:upper:]' '[:lower:]')
