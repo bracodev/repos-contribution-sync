@@ -1,26 +1,25 @@
-import { assertProviderConfig, syncConfig } from "./config/sync.config.mjs";
+import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
 import { GitCommander } from "./lib/git.commander.mjs";
-import { gitlabState, bitbucketState } from "./lib/state.manager.mjs";
+import { gitlabState } from "./lib/state.manager.mjs";
 import {
   fetchGitLabCalendar,
   normalizeGitLabCalendar,
 } from "./fetchers/gitlab.fetcher.mjs";
-import {
-  fetchBitbucketCommits,
-  normalizeBitbucketCalendar,
-} from "./fetchers/Bitbucket.mjs";
 
-async function syncSource(sourceName, fetcher, stateManager, gitCommander) {
-  console.log(`\n=== Syncing ${sourceName} ===\n`);
+async function syncGitLab() {
+  console.log("\n=== Syncing GitLab ===\n");
 
-  const calendar = await fetcher();
-  const normalizedEntries = normalizeGitLabCalendar(calendar).sort(
-    (left, right) => left.date.localeCompare(right.date),
-  );
+  const calendar = await fetchGitLabCalendar();
+  const entries = normalizeGitLabCalendar(calendar);
+  const gitCommander = new GitCommander({
+    commitMessage: "chore: sync gitlab activity",
+    authorName: syncConfig.authorName,
+  });
+
   let hasNewCommits = false;
 
-  for (const entry of normalizedEntries) {
-    const pendingCommits = stateManager.getPending(entry.date, entry.count);
+  for (const entry of entries) {
+    const pendingCommits = gitlabState.getPending(entry.date, entry.count);
 
     if (pendingCommits > 0) {
       console.log(`Creating ${pendingCommits} commits for ${entry.date}`);
@@ -30,63 +29,45 @@ async function syncSource(sourceName, fetcher, stateManager, gitCommander) {
       );
 
       if (isCreated) {
-        stateManager.markSynced(entry.date, entry.count);
+        gitlabState.markSynced(entry.date, entry.count);
         hasNewCommits = true;
       }
     }
   }
 
   if (hasNewCommits) {
-    gitCommander.push(syncConfig.targetBranch);
-    console.log(`\n${sourceName} sync complete!`);
+    const isPushed = gitCommander.push(syncConfig.targetBranch);
+
+    if (!isPushed) {
+      throw new Error("Failed to push GitLab mirror commits");
+    }
+
+    console.log("\nGitLab sync complete!");
   } else {
-    console.log(`\nNo new ${sourceName} commits to sync.`);
+    console.log("\nNo new GitLab commits to sync.");
   }
 }
 
 async function runCli() {
   const [target] = process.argv.slice(2);
 
-  if (!["gitlab", "bitbucket", "all"].includes(target)) {
+  if (target !== "gitlab") {
     console.log(`
-Usage: node src/index.mjs <target>
+Usage: node src/index.mjs gitlab
 
-Targets:
-  gitlab    - Sync GitLab contributions
-  bitbucket - Sync Bitbucket contributions
-  all       - Sync all sources
+Required env vars:
+  MIRROR_REPO_PATH, AUTHOR_EMAIL, GITHUB_REMOTE_URL, GITLAB_USERNAME
         `);
     return;
   }
 
-  assertProviderConfig(target);
-
-  const gitlabCommander = new GitCommander({
-    commitMessage: "chore: sync gitlab activity",
-    authorName: syncConfig.authorName,
-  });
-  const bitbucketCommander = new GitCommander({
-    commitMessage: "chore: sync bitbucket activity",
-    authorName: syncConfig.authorName,
-  });
-
-  if (target === "gitlab" || target === "all") {
-    await syncSource(
-      "GitLab",
-      fetchGitLabCalendar,
-      gitlabState,
-      gitlabCommander,
-    );
-  }
-
-  if (target === "bitbucket" || target === "all") {
-    await syncSource(
-      "Bitbucket",
-      fetchBitbucketCommits,
-      bitbucketState,
-      bitbucketCommander,
-    );
-  }
+  requireSyncConfig([
+    "mirrorRepoPath",
+    "authorEmail",
+    "githubRemoteUrl",
+    "gitlabUsername",
+  ]);
+  await syncGitLab();
 }
 
 runCli();

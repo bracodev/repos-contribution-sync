@@ -1,74 +1,81 @@
-import { spawnSync } from 'node:child_process';
-import { config } from '../config.mjs';
+import { spawnSync } from "node:child_process";
+import { syncConfig } from "../../config/sync.config.mjs";
 
-/**
- * @typedef {Object} GitCommanderOptions
- * @property {string} [commitMessage]
- * @property {string} [authorName]
- */
+const DEFAULT_COMMIT_MESSAGE = "chore: sync gitlab activity";
 
 export class GitCommander {
-    #defaultOptions = {
-        commitMessage: 'chore: sync activity',
-        authorName: 'bracodev',
+  #options;
+
+  constructor(options = {}) {
+    this.#options = {
+      commitMessage: DEFAULT_COMMIT_MESSAGE,
+      authorName: syncConfig.authorName,
+      ...options,
     };
+  }
 
-    /**
-     * @param {GitCommanderOptions} [options]
-     */
-    constructor(options = {}) {
-        this.options = { ...this.#defaultOptions, ...options };
-    }
+  createEmptyCommits(date, count) {
+    const isoDate = date.includes("T") ? date : `${date}T12:00:00Z`;
 
-    /**
-     * @param {string} date ISO date string
-     * @param {number} count Number of commits to create
-     * @returns {boolean} success
-     */
-    createEmptyCommits(date, count) {
-        const isoDate = date.includes('T') ? date : `${date}T12:00:00Z`;
+    for (let index = 0; index < count; index += 1) {
+      const result = spawnSync(
+        "git",
+        [
+          "-c",
+          `user.email=${syncConfig.authorEmail}`,
+          "-c",
+          `user.name=${this.#options.authorName}`,
+          "commit",
+          "--allow-empty",
+          "-m",
+          this.#options.commitMessage,
+        ],
+        {
+          cwd: syncConfig.mirrorRepoPath,
+          shell: false,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_DATE: isoDate,
+            GIT_COMMITTER_DATE: isoDate,
+          },
+          stdio: "pipe",
+        },
+      );
 
-        for (let i = 0; i < count; i++) {
-            const result = spawnSync(
-                `git -c user.email="${config.authorEmail}" -c user.name="${this.options.authorName}" commit --allow-empty -m "${this.options.commitMessage}"`,
-                {
-                    cwd: config.mirrorRepoPath,
-                    shell: '/bin/bash',
-                    env: {
-                        ...process.env,
-                        GIT_AUTHOR_DATE: isoDate,
-                        GIT_COMMITTER_DATE: isoDate,
-                    },
-                    stdio: 'pipe',
-                }
-            );
-
-            if (result.status !== 0) {
-                console.log(`  commit ${i} error:`, result.stderr?.toString());
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * @param {string} stateFile Relative path to state file in repo
-     */
-    commitState(stateFile) {
-        spawnSync(`git add ${stateFile}`, { cwd: config.mirrorRepoPath, shell: '/bin/bash' });
-        spawnSync('git commit -m "chore: update sync state"', { cwd: config.mirrorRepoPath, shell: '/bin/bash' });
-    }
-
-    /**
-     * @param {string} [branch]
-     */
-    push(branch = 'main') {
-        const pushResult = spawnSync(
-            `git push --force -u "${config.githubRemoteUrl}" ${branch}`,
-            { cwd: config.mirrorRepoPath, shell: '/bin/bash', stdio: 'pipe' }
+      if (result.status !== 0) {
+        console.error(
+          `commit ${index} error:`,
+          result.stderr?.toString().trim(),
         );
-        console.log('push stdout:', pushResult.stdout?.toString());
-        console.log('push stderr:', pushResult.stderr?.toString());
-        return pushResult.status === 0;
+        return false;
+      }
     }
+
+    return true;
+  }
+
+  push(branch = syncConfig.targetBranch) {
+    const result = spawnSync(
+      "git",
+      ["push", "--force-with-lease", "-u", syncConfig.githubRemoteUrl, branch],
+      {
+        cwd: syncConfig.mirrorRepoPath,
+        shell: false,
+        stdio: "pipe",
+      },
+    );
+
+    const stdout = result.stdout?.toString().trim();
+    const stderr = result.stderr?.toString().trim();
+
+    if (stdout) {
+      console.log("push stdout:", stdout);
+    }
+
+    if (stderr) {
+      console.log("push stderr:", stderr);
+    }
+
+    return result.status === 0;
+  }
 }
