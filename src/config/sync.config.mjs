@@ -16,9 +16,6 @@ const stateDirectory = process.env.STATE_DIR
 
 export const syncConfig = {
   gitlabUsername: process.env.GITLAB_USERNAME?.trim() || "",
-  bitbucketUsername: process.env.BITBUCKET_USERNAME?.trim() || "",
-  bitbucketToken: process.env.BITBUCKET_TOKEN?.trim() || "",
-  bitbucketWorkspace: process.env.BITBUCKET_WORKSPACE?.trim() || "",
   mirrorRepoPath,
   stateDirectory,
   authorEmail: process.env.AUTHOR_EMAIL?.trim() || "",
@@ -26,43 +23,12 @@ export const syncConfig = {
   githubRemoteUrl: process.env.GITHUB_REMOTE_URL?.trim() || "",
   targetBranch: process.env.TARGET_BRANCH?.trim() || DEFAULT_BRANCH,
   stateFileGitLab: path.join(stateDirectory, "gitlab-synced-dates.json"),
-  stateFileBitbucket: path.join(stateDirectory, "bitbucket-synced-dates.json"),
-  lockFilePath: path.join(stateDirectory, "sync.lock"),
 };
 
-export function assertRequiredConfig(keys) {
+export function requireSyncConfig(keys) {
   const missingKeys = keys.filter((key) => !syncConfig[key]);
 
   if (missingKeys.length > 0) {
     throw new Error(`Missing required config: ${missingKeys.join(", ")}`);
-  }
-}
-
-export function assertProviderConfig(target) {
-  const baseKeys = ["mirrorRepoPath", "authorEmail", "githubRemoteUrl"];
-
-  if (target === "gitlab") {
-    assertRequiredConfig([...baseKeys, "gitlabUsername"]);
-    return;
-  }
-
-  if (target === "bitbucket") {
-    assertRequiredConfig([
-      ...baseKeys,
-      "bitbucketUsername",
-      "bitbucketToken",
-      "bitbucketWorkspace",
-    ]);
-    return;
-  }
-
-  if (target === "all") {
-    assertRequiredConfig([
-      ...baseKeys,
-      "gitlabUsername",
-      "bitbucketUsername",
-      "bitbucketToken",
-      "bitbucketWorkspace",
-    ]);
   }
 }
