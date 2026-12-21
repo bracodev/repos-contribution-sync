@@ -22,7 +22,34 @@ set +a
 : "${MIRROR_AUTHOR_NAME:=bracodev-sandbox}"
 : "${MIRROR_AUTHOR_EMAIL:=brayan262@gmail.com}"
 
-mkdir -p "${SANDBOX_ROOT}" "${SANDBOX_BARE_REMOTE}" "${MIRROR_REPO_PATH}" "${MIRROR_STATE_DIR}"
+ensure_directory() {
+  local var_name="$1"
+  local target_dir="$2"
+  local probe_dir="${target_dir}"
+
+  if [[ "${target_dir}" != /* ]]; then
+    echo "ERROR: ${var_name} must be an absolute path: ${target_dir}" >&2
+    exit 1
+  fi
+
+  if ! mkdir -p "${target_dir}"; then
+    while [[ ! -e "${probe_dir}" && "${probe_dir}" != "/" ]]; do
+      probe_dir="$(dirname "${probe_dir}")"
+    done
+    echo "ERROR: cannot create ${var_name}='${target_dir}' (nearest existing path: '${probe_dir}', permissions: $(stat -c '%U:%G %a' "${probe_dir}" 2>/dev/null || echo 'unknown'))" >&2
+    exit 1
+  fi
+
+  if [[ ! -w "${target_dir}" ]]; then
+    echo "ERROR: ${var_name} is not writable: '${target_dir}' (owner: $(stat -c '%U:%G %a' "${target_dir}" 2>/dev/null || echo 'unknown'))" >&2
+    exit 1
+  fi
+}
+
+ensure_directory "SANDBOX_ROOT" "${SANDBOX_ROOT}"
+ensure_directory "SANDBOX_BARE_REMOTE" "${SANDBOX_BARE_REMOTE}"
+ensure_directory "MIRROR_REPO_PATH" "${MIRROR_REPO_PATH}"
+ensure_directory "MIRROR_STATE_DIR" "${MIRROR_STATE_DIR}"
 
 if [[ ! -d "${SANDBOX_BARE_REMOTE}/objects" ]]; then
   git init --bare "${SANDBOX_BARE_REMOTE}" >/dev/null
