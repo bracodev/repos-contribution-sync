@@ -1,121 +1,264 @@
-#!/usr/bin/env -S node
-
+#!/usr/bin/env node
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { dirname, join, resolve } from "node:path";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  closeSync,
-  writeFileSync,
-  unlinkSync,
-} from "node:fs";
-import { config as loadEnv } from "dotenv";
+import { syncConfig } from "../src/config/sync.config.mjs";
+import { pickRandomJitterSeconds } from "../src/lib/schedule.planner.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const projectRoot = resolve(__dirname, "..");
-const logDir = join(projectRoot, "logs");
-const logFile = join(logDir, "sync.log");
-const envFile = join(projectRoot, ".env");
-const scriptPath = join(projectRoot, "src", "index.mjs");
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ENTRY_SCRIPT_PATH = path.resolve(__dirname, "..", "src", "index.mjs");
+const READ_ONLY_FLAGS = new Set([
+  "--dry-run",
+  "--status",
+  "--plan",
+  "--inspect",
+  "--help",
+  "-h",
+]);
+const ACTION_FLAGS = new Set([
+  "--dry-run",
+  "--status",
+  "--plan",
+  "--inspect",
+  "--sync-batch",
+  "--help",
+  "-h",
+]);
 
-const envPath =
-  process.env.DOTENV_CONFIG_PATH === "/dev/null" ? "/dev/null" : envFile;
-
-if (envPath !== "/dev/null") {
-  loadEnv({ path: envPath });
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
-const rawStateDir =
-  process.env.MIRROR_STATE_DIR?.trim() ||
-  process.env.STATE_DIR?.trim() ||
-  ".state";
-const stateDir = resolve(projectRoot, rawStateDir);
-const lockFile = join(stateDir, "sync.lock");
+function parseNonNegativeInt(value, fallbackValue) {
+  const parsed = Number.parseInt(String(value), 10);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return fallbackValue;
+  }
+  return parsed;
+}
 
-const args = process.argv.slice(2);
+function parseWrapperArgs(argv) {
+  let jitterMinMinutes = syncConfig.syncJitterMinMinutes;
+  let jitterMaxMinutes = syncConfig.syncJitterMaxMinutes;
+  let noJitter = false;
+  let explicitJitter = process.env.SYNC_ENABLE_JITTER === "true";
+  const forwardedArgs = [];
+  let hasActionFlag = false;
+  let isReadOnly = false;
+  let target = null;
 
-mkdirSync(logDir, { recursive: true });
-mkdirSync(stateDir, { recursive: true });
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    const equalIndex = token.indexOf("=");
+    const flag = equalIndex === -1 ? token : token.slice(0, equalIndex);
+    const inlineValue =
+      equalIndex === -1 ? undefined : token.slice(equalIndex + 1);
 
-const formatTimestamp = () => new Date().toISOString();
+    if (flag === "--no-jitter") {
+      noJitter = true;
+      continue;
+    }
 
-const writeLog = (message) => {
-  const entry = `[${formatTimestamp()}] ${message}\n`;
-  appendFileSync(logFile, entry, "utf8");
-  console.log(message);
-};
+    if (flag === "--jitter") {
+      explicitJitter = true;
+      continue;
+    }
 
-const acquireLock = () => {
+    if (flag === "--jitter-min") {
+      const value = inlineValue !== undefined ? inlineValue : argv[index + 1];
+      if (inlineValue === undefined && value !== undefined) {
+        index += 1;
+      }
+      jitterMinMinutes = parseNonNegativeInt(value, jitterMinMinutes);
+      explicitJitter = true;
+      continue;
+    }
+
+    if (flag === "--jitter-max") {
+      const value = inlineValue !== undefined ? inlineValue : argv[index + 1];
+      if (inlineValue === undefined && value !== undefined) {
+        index += 1;
+      }
+      jitterMaxMinutes = parseNonNegativeInt(value, jitterMaxMinutes);
+      explicitJitter = true;
+      continue;
+    }
+
+    if (!token.startsWith("-") && target === null) {
+      target = token;
+    }
+
+    if (ACTION_FLAGS.has(flag)) {
+      hasActionFlag = true;
+    }
+
+    if (READ_ONLY_FLAGS.has(flag)) {
+      isReadOnly = true;
+    }
+
+    forwardedArgs.push(token);
+  }
+
+  if (jitterMaxMinutes < jitterMinMinutes) {
+    jitterMaxMinutes = jitterMinMinutes;
+  }
+
+  if (target === "gitlab-events") {
+    isReadOnly = true;
+  }
+
+  if (target === "gitlab" && !hasActionFlag) {
+    forwardedArgs.push("--sync-batch");
+  }
+
+  return {
+    target,
+    forwardedArgs,
+    jitterMinMinutes,
+    jitterMaxMinutes,
+    shouldSleepJitter:
+      explicitJitter && !noJitter && !isReadOnly && jitterMaxMinutes > 0,
+  };
+}
+
+function acquireLockFile(lockPath) {
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   try {
-    const fd = openSync(lockFile, "wx");
-    writeFileSync(fd, String(process.pid), "utf8");
-    closeSync(fd);
+    const descriptor = fs.openSync(lockPath, "wx");
+    fs.writeFileSync(descriptor, `${process.pid}\n`, "utf8");
+    fs.closeSync(descriptor);
     return true;
   } catch (error) {
-    if (error?.code === "EEXIST") {
+    if (error && error.code === "EEXIST") {
       return false;
     }
     throw error;
   }
-};
+}
 
-const releaseLock = () => {
-  if (existsSync(lockFile)) {
-    unlinkSync(lockFile);
+function releaseLockFile(lockPath) {
+  try {
+    if (isNonEmptyString(lockPath) && fs.existsSync(lockPath)) {
+      fs.unlinkSync(lockPath);
+    }
+  } catch {}
+}
+
+function sleepWithAbort(seconds, signalState) {
+  return new Promise((resolve) => {
+    if (signalState.aborted || seconds <= 0) {
+      resolve(false);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      signalState.cancelSleep = null;
+      resolve(true);
+    }, seconds * 1000);
+
+    signalState.cancelSleep = () => {
+      clearTimeout(timer);
+      signalState.cancelSleep = null;
+      resolve(false);
+    };
+  });
+}
+
+function runCliChild(forwardedArgs, signalState) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [ENTRY_SCRIPT_PATH, ...forwardedArgs],
+      {
+        stdio: "inherit",
+        env: process.env,
+      },
+    );
+
+    signalState.activeChild = child;
+
+    child.on("error", (error) => {
+      signalState.activeChild = null;
+      reject(error);
+    });
+
+    child.on("close", (code, signal) => {
+      signalState.activeChild = null;
+      if (signal) {
+        resolve(1);
+        return;
+      }
+      resolve(code ?? 0);
+    });
+  });
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const parsed = parseWrapperArgs(argv);
+  const stateDir = isNonEmptyString(syncConfig.mirrorStateDir)
+    ? path.resolve(syncConfig.mirrorStateDir.trim())
+    : path.resolve(process.cwd(), ".state");
+  const lockPath = path.join(stateDir, "sync.lock");
+
+  if (!acquireLockFile(lockPath)) {
+    console.log("SKIPPED: another sync process is already running");
+    process.exit(1);
   }
-};
 
-if (!acquireLock()) {
-  writeLog("SKIPPED: another sync process is already running");
-  process.exit(1);
-}
+  const signalState = {
+    aborted: false,
+    cancelSleep: null,
+    activeChild: null,
+  };
 
-const mirrorPath = process.env.MIRROR_REPO_PATH?.trim() || "";
+  const handleTermination = (signalName) => {
+    signalState.aborted = true;
+    if (signalState.cancelSleep) {
+      signalState.cancelSleep();
+    }
+    if (signalState.activeChild && !signalState.activeChild.killed) {
+      signalState.activeChild.kill(signalName);
+    }
+  };
 
-if (!mirrorPath) {
-  releaseLock();
-  writeLog("ERROR: MIRROR_REPO_PATH not configured in .env");
-  console.log(
-    "\nPlease create .env with:\n  MIRROR_REPO_PATH=/path/to/mirror-repo",
-  );
-  process.exit(1);
-}
+  process.on("SIGINT", () => handleTermination("SIGINT"));
+  process.on("SIGTERM", () => handleTermination("SIGTERM"));
 
-const resolvedMirrorPath = resolve(projectRoot, mirrorPath);
+  let exitCode = 0;
+  try {
+    if (parsed.shouldSleepJitter) {
+      const jitterSeconds = pickRandomJitterSeconds(
+        parsed.jitterMinMinutes,
+        parsed.jitterMaxMinutes,
+      );
+      const minutesLabel = (jitterSeconds / 60).toFixed(1);
+      console.log(
+        `JITTER: waiting ${jitterSeconds}s (${minutesLabel} min) before executing sync batch`,
+      );
+      const completedSleep = await sleepWithAbort(jitterSeconds, signalState);
+      if (!completedSleep) {
+        exitCode = 130;
+        return;
+      }
+    }
 
-if (!existsSync(resolvedMirrorPath)) {
-  writeLog(`Creating mirror repo directory: ${resolvedMirrorPath}`);
-  mkdirSync(resolvedMirrorPath, { recursive: true });
-}
+    if (signalState.aborted) {
+      exitCode = 130;
+      return;
+    }
 
-writeLog(`Starting sync: ${args.join(" ") || "all"}`);
+    exitCode = await runCliChild(parsed.forwardedArgs, signalState);
+  } catch (error) {
+    console.error(`ERROR: ${error.message}`);
+    exitCode = 1;
+  } finally {
+    releaseLockFile(lockPath);
+  }
 
-const child = spawn(process.execPath, [scriptPath, ...args], {
-  stdio: "inherit",
-  cwd: projectRoot,
-  env: {
-    ...process.env,
-    MIRROR_REPO_PATH: resolvedMirrorPath,
-    MIRROR_STATE_DIR: stateDir,
-  },
-});
-
-child.on("exit", (code, signal) => {
-  releaseLock();
-  const exitCode = typeof code === "number" ? code : 1;
-  const status = exitCode === 0 ? "SUCCESS" : "FAILED";
-  const detail = signal
-    ? `exit code: ${exitCode}, signal: ${signal}`
-    : `exit code: ${exitCode}`;
-  writeLog(`Sync finished: ${status} (${detail})`);
   process.exit(exitCode);
-});
+}
 
-child.on("error", (error) => {
-  releaseLock();
-  writeLog(`Sync error: ${error.message}`);
-  process.exit(1);
-});
+main();
