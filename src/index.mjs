@@ -1,236 +1,1029 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { requireSyncConfig, syncConfig } from "./config/sync.config.mjs";
-import {
-  fetchBitbucketCommits,
-  normalizeBitbucketCalendar,
-} from "./fetchers/bitbucket.fetcher.mjs";
 import { GitLabCalendarSync } from "./fetchers/gitlab-calendar.sync.mjs";
 import { GitCommander } from "./lib/git.commander.mjs";
-import { bitbucketState, gitlabState } from "./lib/state.manager.mjs";
+import {
+  MirrorLogWriter,
+  summarizeMonthLayout,
+} from "./lib/mirror-log.writer.mjs";
+import {
+  buildSchedulePlan,
+  exportSchedulePlan,
+} from "./lib/schedule.planner.mjs";
+import { StateManager } from "./lib/state.manager.mjs";
+import { SyncControlStore } from "./lib/sync-control.store.mjs";
 
-const USAGE_TEXT =
-  "Usage: node src/index.mjs <gitlab|bitbucket|all|gitlab-events> [--dry-run] [--inspect] [--export <path>]";
+const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ACTIVE_HOURS_PATTERN = /^(\d{1,2})-(\d{1,2})$/;
+const VALID_TARGETS = new Set(["gitlab", "bitbucket", "all", "gitlab-events"]);
+const DEFAULT_INSPECT_LIMIT = 20;
+const MAX_DRY_RUN_DATES_INLINE = 20;
+const MAX_RECENT_RUNS_PRINTED = 5;
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
 
 function printUsage() {
-  console.log(USAGE_TEXT);
+  const lines = [
+    "Usage: node src/index.mjs <target> [options]",
+    "",
+    "Targets:",
+    "  gitlab                 Sync GitLab activity incrementally (or combine with flags)",
+    "  bitbucket              Sync Bitbucket activity (skipped when BITBUCKET_ENABLED=false)",
+    "  all                    Run enabled providers without blocking GitLab on Bitbucket",
+    "  gitlab-events          Inspect sanitized GitLab events and cache status",
+    "",
+    "Options:",
+    "  --dry-run              Simulate action without committing, pushing, or updating sync state",
+    "  --refresh              Force refetch of GitLab events API and update local JSON cache",
+    "  --plan                 Generate batch schedule in SQLite and export schedule JSON",
+    "  --status               Show SQLite progress summary and recent runs",
+    "  --sync-batch           Execute next incremental batch (default for gitlab target)",
+    "  --batch-size <n>       Entries per batch (default from SYNC_BATCH_SIZE)",
+    "  --since <YYYY-MM-DD>   Filter entries from date (inclusive)",
+    "  --until <YYYY-MM-DD>   Filter entries until date (inclusive)",
+    "  --jitter-min <min>     Minimum jitter minutes for --plan",
+    "  --jitter-max <min>     Maximum jitter minutes for --plan",
+    "  --active-hours <H-H>   Active window in local timezone (e.g. 08-22 or off)",
+    "  --start-at <ISO>       Schedule start timestamp for --plan",
+    "  --seed <n>             Deterministic random seed for --plan",
+    "  --respect-schedule     Only pick entries whose planned_run_at <= now",
+    "  --no-push              Create local batch commits without pushing to remote",
+    "  --inspect              Inspect GitLab events (alias for gitlab-events)",
+    "  --limit <n>            Sample size for --inspect (default 20)",
+    "  --export <path>        Export normalized GitLab calendar JSON",
+    "  --export-control [p]   Export SQLite control summary JSON",
+    "  --export-schedule [p]  Export schedule JSON",
+    "  --include-assignments  Include flat entry assignments in exported schedule JSON",
+    "  --show-layout          Print YYYY/MM-month layout (single README vs weekly files)",
+    "  --count-events         Count each GitLab event as 1 instead of push_data.commit_count",
+    "  --help, -h             Show this help message",
+  ];
+
+  console.log(lines.join("\n"));
 }
 
-function getExportPath(args) {
-  const exportIndex = args.indexOf("--export");
-  if (exportIndex === -1) {
-    return null;
+function parsePositiveIntOption(name, rawValue) {
+  const parsed = Number.parseInt(String(rawValue), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Invalid positive integer for ${name}: ${rawValue}`);
   }
-  return args[exportIndex + 1] || null;
+  return parsed;
 }
 
-function summarizeCalendarEntries(entries) {
-  const sortedDates = entries.map((entry) => entry.date).sort();
-  const totalContributions = entries.reduce(
-    (sum, entry) => sum + Number(entry.count || 0),
-    0,
-  );
+function parseNonNegativeIntOption(name, rawValue) {
+  const parsed = Number.parseInt(String(rawValue), 10);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`Invalid non-negative integer for ${name}: ${rawValue}`);
+  }
+  return parsed;
+}
 
-  return {
-    dateFrom: sortedDates[0] ?? null,
-    dateTo: sortedDates[sortedDates.length - 1] ?? null,
-    daysCount: sortedDates.length,
-    totalContributions,
+function parseDateOption(name, rawValue) {
+  if (!isNonEmptyString(rawValue) || !DATE_ONLY_PATTERN.test(rawValue.trim())) {
+    throw new Error(
+      `Invalid date for ${name}: ${rawValue} (expected YYYY-MM-DD)`,
+    );
+  }
+  return rawValue.trim();
+}
+
+function parseActiveHoursOption(rawValue) {
+  if (!isNonEmptyString(rawValue)) {
+    throw new Error(
+      "Option --active-hours requires a value such as 08-22 or off",
+    );
+  }
+
+  const normalized = rawValue.trim().toLowerCase();
+  if (normalized === "off" || normalized === "none" || normalized === "24h") {
+    return { activeStartHour: null, activeEndHour: null };
+  }
+
+  const match = normalized.match(ACTIVE_HOURS_PATTERN);
+  if (!match) {
+    throw new Error(
+      `Invalid --active-hours format: ${rawValue} (expected HH-HH or off)`,
+    );
+  }
+
+  const startHour = Number.parseInt(match[1], 10);
+  const endHour = Number.parseInt(match[2], 10);
+  if (
+    startHour < 0 ||
+    startHour > 23 ||
+    endHour < 1 ||
+    endHour > 24 ||
+    startHour >= endHour
+  ) {
+    throw new Error(`Invalid --active-hours bounds: ${rawValue}`);
+  }
+
+  return { activeStartHour: startHour, activeEndHour: endHour };
+}
+
+function consumeOptionValue(argv, index, optionName, inlineValue) {
+  if (inlineValue !== undefined) {
+    return { value: inlineValue, nextIndex: index };
+  }
+
+  const nextArg = argv[index + 1];
+  if (nextArg === undefined || nextArg.startsWith("-")) {
+    throw new Error(`Option ${optionName} requires a value`);
+  }
+
+  return { value: nextArg, nextIndex: index + 1 };
+}
+
+function consumeOptionalPath(argv, index, inlineValue, fallbackPath) {
+  if (inlineValue !== undefined && isNonEmptyString(inlineValue)) {
+    return { value: inlineValue.trim(), nextIndex: index };
+  }
+
+  const nextArg = argv[index + 1];
+  if (nextArg !== undefined && !nextArg.startsWith("-")) {
+    return { value: nextArg.trim(), nextIndex: index + 1 };
+  }
+
+  return { value: fallbackPath, nextIndex: index };
+}
+
+function parseCliArgs(argv) {
+  const options = {
+    target: null,
+    help: false,
+    dryRun: false,
+    refresh: false,
+    plan: false,
+    status: false,
+    syncBatch: false,
+    inspect: false,
+    respectSchedule: false,
+    noPush: false,
+    showLayout: false,
+    includeAssignments: false,
+    countPushCommits: true,
+    batchSize: syncConfig.syncBatchSize,
+    since: null,
+    until: null,
+    jitterMinMinutes: syncConfig.syncJitterMinMinutes,
+    jitterMaxMinutes: syncConfig.syncJitterMaxMinutes,
+    activeStartHour: syncConfig.syncActiveStartHour,
+    activeEndHour: syncConfig.syncActiveEndHour,
+    startAt: null,
+    seed: null,
+    limit: DEFAULT_INSPECT_LIMIT,
+    exportPath: null,
+    exportControlRequested: false,
+    exportControlPath: syncConfig.syncControlExportPath,
+    exportScheduleRequested: false,
+    exportSchedulePath: syncConfig.syncScheduleExportPath,
   };
-}
 
-function buildPendingEntries(entries, stateManager) {
-  const pendingEntries = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (!token.startsWith("-")) {
+      if (!options.target) {
+        options.target = token;
+        continue;
+      }
+      throw new Error(`Unexpected positional argument: ${token}`);
+    }
 
-  for (const { date, count } of entries) {
-    const pendingCount = stateManager.getPending(date, count);
-    if (pendingCount > 0) {
-      pendingEntries.push({
-        date,
-        totalCount: count,
-        pendingCount,
-      });
+    const equalIndex = token.indexOf("=");
+    const flag = equalIndex === -1 ? token : token.slice(0, equalIndex);
+    const inlineValue =
+      equalIndex === -1 ? undefined : token.slice(equalIndex + 1);
+
+    switch (flag) {
+      case "--help":
+      case "-h":
+        options.help = true;
+        break;
+      case "--dry-run":
+        options.dryRun = true;
+        break;
+      case "--refresh":
+        options.refresh = true;
+        break;
+      case "--plan":
+        options.plan = true;
+        break;
+      case "--status":
+        options.status = true;
+        break;
+      case "--sync-batch":
+        options.syncBatch = true;
+        break;
+      case "--inspect":
+        options.inspect = true;
+        break;
+      case "--respect-schedule":
+        options.respectSchedule = true;
+        break;
+      case "--no-push":
+        options.noPush = true;
+        break;
+      case "--show-layout":
+        options.showLayout = true;
+        break;
+      case "--include-assignments":
+        options.includeAssignments = true;
+        break;
+      case "--count-events":
+        options.countPushCommits = false;
+        break;
+      case "--no-jitter":
+      case "--jitter":
+        break;
+      case "--batch-size": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.batchSize = parsePositiveIntOption(flag, result.value);
+        index = result.nextIndex;
+        break;
+      }
+      case "--since": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.since = parseDateOption(flag, result.value);
+        index = result.nextIndex;
+        break;
+      }
+      case "--until": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.until = parseDateOption(flag, result.value);
+        index = result.nextIndex;
+        break;
+      }
+      case "--jitter-min": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.jitterMinMinutes = parseNonNegativeIntOption(
+          flag,
+          result.value,
+        );
+        index = result.nextIndex;
+        break;
+      }
+      case "--jitter-max": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.jitterMaxMinutes = parseNonNegativeIntOption(
+          flag,
+          result.value,
+        );
+        index = result.nextIndex;
+        break;
+      }
+      case "--active-hours": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        const parsedWindow = parseActiveHoursOption(result.value);
+        options.activeStartHour = parsedWindow.activeStartHour;
+        options.activeEndHour = parsedWindow.activeEndHour;
+        index = result.nextIndex;
+        break;
+      }
+      case "--start-at": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        const parsedDate = new Date(result.value);
+        if (Number.isNaN(parsedDate.getTime())) {
+          throw new Error(`Invalid timestamp for --start-at: ${result.value}`);
+        }
+        options.startAt = parsedDate.toISOString();
+        index = result.nextIndex;
+        break;
+      }
+      case "--seed": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.seed = parseNonNegativeIntOption(flag, result.value);
+        index = result.nextIndex;
+        break;
+      }
+      case "--limit": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.limit = parsePositiveIntOption(flag, result.value);
+        index = result.nextIndex;
+        break;
+      }
+      case "--export": {
+        const result = consumeOptionValue(argv, index, flag, inlineValue);
+        options.exportPath = path.resolve(result.value.trim());
+        index = result.nextIndex;
+        break;
+      }
+      case "--export-control": {
+        const result = consumeOptionalPath(
+          argv,
+          index,
+          inlineValue,
+          syncConfig.syncControlExportPath,
+        );
+        options.exportControlRequested = true;
+        options.exportControlPath = path.resolve(result.value);
+        index = result.nextIndex;
+        break;
+      }
+      case "--export-schedule": {
+        const result = consumeOptionalPath(
+          argv,
+          index,
+          inlineValue,
+          syncConfig.syncScheduleExportPath,
+        );
+        options.exportScheduleRequested = true;
+        options.exportSchedulePath = path.resolve(result.value);
+        index = result.nextIndex;
+        break;
+      }
+      default:
+        throw new Error(`Unknown option: ${flag}`);
     }
   }
 
-  return pendingEntries;
+  if (options.jitterMaxMinutes < options.jitterMinMinutes) {
+    options.jitterMaxMinutes = options.jitterMinMinutes;
+  }
+
+  if (options.since && options.until && options.since > options.until) {
+    throw new Error(
+      `Invalid date range: --since (${options.since}) is after --until (${options.until})`,
+    );
+  }
+
+  return options;
 }
 
-function printDryRunSummary(reports) {
-  console.log("\n=== DRY-RUN SUMMARY ===\n");
+function createGitLabStateManager() {
+  return new StateManager(
+    path.join(syncConfig.mirrorStateDir, "gitlab-state.json"),
+  );
+}
 
-  let grandPending = 0;
+function createBitbucketStateManager() {
+  return new StateManager(
+    path.join(syncConfig.mirrorStateDir, "bitbucket-state.json"),
+  );
+}
 
-  for (const report of reports) {
-    const pendingTotal = report.pendingEntries.reduce(
-      (sum, entry) => sum + entry.pendingCount,
-      0,
-    );
-    grandPending += pendingTotal;
+function createGitLabSyncer(stateManager) {
+  requireSyncConfig(["GITLAB_USERNAME"]);
+  return new GitLabCalendarSync({
+    username: syncConfig.gitlabUsername,
+    token: syncConfig.gitlabToken,
+    baseUrl: syncConfig.gitlabBaseUrl,
+    timeZone: syncConfig.gitlabTimeZone,
+    stateManager,
+    cacheFile: syncConfig.gitlabCacheFile,
+    logsRoot: syncConfig.mirrorLogsRoot,
+    monthSplitThreshold: syncConfig.mirrorMonthSplitThreshold,
+  });
+}
 
+function printMonthlyLayout(entries) {
+  const layout = summarizeMonthLayout(entries, {
+    logsRoot: syncConfig.mirrorLogsRoot,
+    monthSplitThreshold: syncConfig.mirrorMonthSplitThreshold,
+  });
+
+  if (layout.length === 0) {
+    console.log("Monthly layout: no entries");
+    return;
+  }
+
+  const splitMonths = layout.filter((item) => item.splitByWeek).length;
+  console.log(
+    `Monthly layout: ${layout.length} months (${splitMonths} split by week, threshold=${syncConfig.mirrorMonthSplitThreshold})`,
+  );
+
+  for (const month of layout) {
+    const modeLabel = month.splitByWeek
+      ? `weekly (${month.files.length - 1} files + index)`
+      : "single README.md";
     console.log(
-      `[${report.source}] Range: ${report.range.dateFrom ?? "none"} -> ${report.range.dateTo ?? "none"} | Total: ${report.range.totalContributions} | Pending days: ${report.pendingEntries.length} | Missing commits: ${pendingTotal}`,
+      `  ${month.directory}: ${month.totalEntries} entries -> ${modeLabel}`,
     );
+  }
+}
 
-    for (const entry of report.pendingEntries) {
+function printPendingBreakdown(pendingItems) {
+  if (pendingItems.length === 0) {
+    console.log("Pending breakdown: none");
+    return;
+  }
+
+  if (pendingItems.length <= MAX_DRY_RUN_DATES_INLINE) {
+    for (const item of pendingItems) {
       console.log(
-        `  - ${entry.date}: ${entry.pendingCount} missing (remote=${entry.totalCount})`,
+        `  ${item.date}: ${item.pendingCount} (total ${item.totalCount})`,
+      );
+    }
+    return;
+  }
+
+  for (const item of pendingItems.slice(0, 5)) {
+    console.log(
+      `  ${item.date}: ${item.pendingCount} (total ${item.totalCount})`,
+    );
+  }
+  console.log(`  ... (${pendingItems.length - 15} intermediate days omitted)`);
+  for (const item of pendingItems.slice(-10)) {
+    console.log(
+      `  ${item.date}: ${item.pendingCount} (total ${item.totalCount})`,
+    );
+  }
+}
+
+async function handleGitLabInspect(options) {
+  const stateManager = createGitLabStateManager();
+  const syncer = createGitLabSyncer(stateManager);
+
+  const report = await syncer.inspectEvents({
+    limit: options.limit,
+    refresh: options.refresh,
+    since: options.since,
+    until: options.until,
+    countPushCommits: options.countPushCommits,
+  });
+
+  console.log("=== GitLab Events Inspection (Option A - Sanitized) ===");
+  console.log(
+    `Cache: ${report.fromCache ? "HIT" : "FETCHED"} (${report.cacheFile ?? "disabled"})`,
+  );
+  console.log(`Fetched at: ${report.fetchedAt ?? "n/a"}`);
+  console.log(
+    `Range: ${report.range.dateFrom ?? "n/a"} -> ${report.range.dateTo ?? "n/a"}`,
+  );
+  console.log(`Events: ${report.totalEvents}`);
+  console.log(`Expanded entries: ${report.totalEntries}`);
+  console.log(`Days: ${report.range.daysCount}`);
+
+  if (report.sampleEvents.length > 0) {
+    console.log(`Sample (latest ${report.sampleEvents.length}):`);
+    for (const event of report.sampleEvents) {
+      console.log(
+        `  ${event.eventTimestamp} | id=${event.eventId} | ${event.projectHash} | ${event.actionName} | ref=${event.refName || "-"} | weight=${event.weight}`,
       );
     }
   }
 
-  console.log(`\nTotal missing commits across sources: ${grandPending}\n`);
-}
-
-async function runGitLabEventsInspection(args) {
-  requireSyncConfig(["gitlabUsername"]);
-
-  const syncer = new GitLabCalendarSync();
-  const report = await syncer.inspectEvents({ countPushCommits: true });
-  const exportPath = getExportPath(args);
-
-  if (exportPath) {
-    syncer.exportCalendar(exportPath, report.calendar);
+  if (options.showLayout) {
+    const loaded = await syncer.loadEvents({ refresh: false });
+    const allExpanded = syncer.expandEventsToSyncEntries(loaded.events, {
+      countPushCommits: options.countPushCommits,
+    });
+    const scoped = allExpanded.filter((entry) => {
+      if (options.since && entry.eventDate < options.since) {
+        return false;
+      }
+      if (options.until && entry.eventDate > options.until) {
+        return false;
+      }
+      return true;
+    });
+    printMonthlyLayout(scoped);
   }
 
-  console.log(JSON.stringify(report, null, 2));
+  if (options.exportPath) {
+    const exported = await syncer.exportCalendar(options.exportPath, {
+      refresh: false,
+      since: options.since,
+      until: options.until,
+      countPushCommits: options.countPushCommits,
+    });
+    console.log(`Exported calendar JSON: ${exported.outputPath}`);
+  }
 }
 
-async function collectGitLabReport() {
-  const syncer = new GitLabCalendarSync({ stateManager: gitlabState });
-  const calendar = await syncer.fetchAllContributions({
-    countPushCommits: true,
+async function handleGitLabDryRun(options) {
+  const stateManager = createGitLabStateManager();
+  const syncer = createGitLabSyncer(stateManager);
+
+  const loaded = await syncer.loadEvents({ refresh: options.refresh });
+  const filteredEvents = syncer.filterEventsByDateRange(loaded.events, {
+    since: options.since,
+    until: options.until,
+  });
+  const calendar = syncer.buildCalendarFromEvents(filteredEvents, {
+    countPushCommits: options.countPushCommits,
   });
   const range = syncer.summarizeCalendarRange(calendar);
-  const pendingEntries = syncer.getPendingContributions(calendar);
-
-  return {
-    source: "gitlab",
-    label: "GitLab",
-    range,
-    pendingEntries,
-    stateManager: gitlabState,
-  };
-}
-
-async function collectBitbucketReport() {
-  const rawCalendar = await fetchBitbucketCommits();
-  const entries = normalizeBitbucketCalendar(rawCalendar);
-  const range = summarizeCalendarEntries(entries);
-  const pendingEntries = buildPendingEntries(entries, bitbucketState);
-
-  return {
-    source: "bitbucket",
-    label: "Bitbucket",
-    range,
-    pendingEntries,
-    stateManager: bitbucketState,
-  };
-}
-
-async function applyReport(report, commander) {
-  console.log(`\n=== Syncing ${report.label} ===\n`);
-  console.log(
-    `Range: ${report.range.dateFrom ?? "none"} -> ${report.range.dateTo ?? "none"} | Total contributions: ${report.range.totalContributions} | Pending days: ${report.pendingEntries.length}`,
+  const pendingItems = syncer.getPendingContributions(calendar);
+  const missingCommits = pendingItems.reduce(
+    (sum, item) => sum + item.pendingCount,
+    0,
   );
 
-  let totalCreated = 0;
+  console.log("=== GitLab Dry Run ===");
+  console.log(
+    `Cache: ${loaded.fromCache ? "HIT" : "FETCHED"} (${loaded.cacheFile ?? "disabled"})`,
+  );
+  console.log(`Fetched at: ${loaded.fetchedAt ?? "n/a"}`);
+  console.log(`Range: ${range.dateFrom ?? "n/a"} -> ${range.dateTo ?? "n/a"}`);
+  console.log(`Total: ${range.totalContributions}`);
+  console.log(`Pending days: ${pendingItems.length}`);
+  console.log(`Missing commits: ${missingCommits}`);
+  printPendingBreakdown(pendingItems);
 
-  for (const { date, totalCount, pendingCount } of report.pendingEntries) {
-    console.log(`Creating ${pendingCount} commits for ${date}`);
-    const created = commander.createEmptyCommits(date, pendingCount);
+  if (options.showLayout) {
+    const allExpanded = syncer.expandEventsToSyncEntries(loaded.events, {
+      countPushCommits: options.countPushCommits,
+    });
+    const scopedEntries = allExpanded.filter((entry) => {
+      if (options.since && entry.eventDate < options.since) {
+        return false;
+      }
+      if (options.until && entry.eventDate > options.until) {
+        return false;
+      }
+      return true;
+    });
+    printMonthlyLayout(scopedEntries);
+  }
+}
 
-    if (!created) {
-      throw new Error(`Failed to create ${pendingCount} commits for ${date}`);
+function printControlSummary(summary, dbPath) {
+  console.log("=== GitLab Sync Control Status ===");
+  console.log(`Database: ${dbPath}`);
+  console.log(
+    `Progress: ${summary.synced}/${summary.total} (${summary.percentage}%)`,
+  );
+  console.log(
+    `Pending: ${summary.pending} | Planned: ${summary.planned} | Remaining: ${summary.remaining} | Skipped: ${summary.skipped}`,
+  );
+  console.log(
+    `Range: ${summary.minDate ?? "n/a"} -> ${summary.maxDate ?? "n/a"}`,
+  );
+  console.log(`Last synced date: ${summary.lastSyncedDate ?? "n/a"}`);
+  console.log(`Next planned run: ${summary.nextPlannedRunAt ?? "n/a"}`);
+  console.log(`Cache fetched at: ${summary.cacheFetchedAt ?? "n/a"}`);
+  console.log(`Schedule generated at: ${summary.scheduleGeneratedAt ?? "n/a"}`);
+
+  if (summary.recentRuns.length > 0) {
+    console.log(
+      `Recent runs (latest ${Math.min(MAX_RECENT_RUNS_PRINTED, summary.recentRuns.length)}):`,
+    );
+    for (const run of summary.recentRuns.slice(0, MAX_RECENT_RUNS_PRINTED)) {
+      console.log(
+        `  ${run.started_at} | ${run.run_id} | mode=${run.mode} | status=${run.status} | synced=${run.entries_synced}`,
+      );
+    }
+  }
+}
+
+function handleGitLabStatus(options) {
+  const store = new SyncControlStore(syncConfig.syncControlDbPath);
+  try {
+    const summary = store.getProgressSummary();
+    printControlSummary(summary, store.dbPath);
+
+    if (options.showLayout && summary.monthlyBreakdown.length > 0) {
+      console.log("Monthly progress:");
+      for (const month of summary.monthlyBreakdown) {
+        console.log(
+          `  ${month.yearMonth}: ${month.synced}/${month.total} synced (${month.remaining} remaining)`,
+        );
+      }
     }
 
-    report.stateManager.markSynced(date, totalCount);
-    totalCreated += pendingCount;
+    if (options.exportControlRequested) {
+      const exported = store.exportControlSummary(options.exportControlPath);
+      console.log(`Exported control summary: ${exported.outputPath}`);
+    }
+  } finally {
+    store.close();
+  }
+}
+
+async function handleGitLabPlan(options) {
+  const stateManager = createGitLabStateManager();
+  const syncer = createGitLabSyncer(stateManager);
+  const store = new SyncControlStore(syncConfig.syncControlDbPath);
+
+  try {
+    const loaded = await syncer.loadEvents({ refresh: options.refresh });
+    const allExpanded = syncer.expandEventsToSyncEntries(loaded.events, {
+      countPushCommits: options.countPushCommits,
+    });
+    const upsertResult = store.upsertEntries(allExpanded);
+    if (loaded.fetchedAt) {
+      store.setMetadata("cache_fetched_at", loaded.fetchedAt);
+    }
+
+    store.clearSchedulePlan();
+    const unfinished = store.listUnfinishedEntries({
+      since: options.since,
+      until: options.until,
+    });
+
+    const plan = buildSchedulePlan({
+      entries: unfinished,
+      startAt: options.startAt ?? new Date().toISOString(),
+      batchSize: options.batchSize,
+      jitterMinMinutes: options.jitterMinMinutes,
+      jitterMaxMinutes: options.jitterMaxMinutes,
+      activeStartHour: options.activeStartHour,
+      activeEndHour: options.activeEndHour,
+      timeZone: syncConfig.gitlabTimeZone,
+      seed: options.seed,
+    });
+
+    store.applySchedulePlan(plan.assignments);
+
+    const scheduleOutputPath = exportSchedulePlan(
+      plan,
+      options.exportSchedulePath,
+      {
+        includeAssignments: options.includeAssignments,
+      },
+    );
+    const controlExport = store.exportControlSummary(options.exportControlPath);
+
+    console.log("=== GitLab Schedule Plan ===");
+    console.log(
+      `Cache: ${loaded.fromCache ? "HIT" : "FETCHED"} (${loaded.cacheFile ?? "disabled"})`,
+    );
+    console.log(
+      `SQLite upsert: +${upsertResult.insertedCount} inserted, ${upsertResult.updatedCount} updated, ${upsertResult.skippedSyncedCount} kept synced (total ${upsertResult.totalAfter})`,
+    );
+    console.log(`Planned entries: ${plan.totalEntries}`);
+    console.log(
+      `Total batches: ${plan.totalBatches} (batchSize=${plan.batchSize})`,
+    );
+    console.log(
+      `Jitter window: ${plan.jitterMinMinutes}-${plan.jitterMaxMinutes} min`,
+    );
+    console.log(
+      `Active hours (${plan.timeZone}): ${
+        plan.activeStartHour !== null && plan.activeEndHour !== null
+          ? `${String(plan.activeStartHour).padStart(2, "0")}:00-${String(plan.activeEndHour).padStart(2, "0")}:00`
+          : "24/7"
+      }`,
+    );
+    console.log(`Estimated start: ${plan.estimatedStartAt ?? "n/a"}`);
+    console.log(`Estimated finish: ${plan.estimatedFinishAt ?? "n/a"}`);
+    console.log(
+      `Estimated duration: ${plan.estimatedDurationHours}h (${plan.estimatedDurationDays} days)`,
+    );
+    console.log(`Daily summary (${plan.dailySummary.length} days):`);
+    for (const day of plan.dailySummary.slice(0, 10)) {
+      console.log(
+        `  ${day.date}: ${day.batches} batches / ${day.entries} entries`,
+      );
+    }
+    if (plan.dailySummary.length > 10) {
+      console.log(
+        `  ... (${plan.dailySummary.length - 10} more days in schedule JSON)`,
+      );
+    }
+
+    if (options.showLayout) {
+      printMonthlyLayout(unfinished);
+    }
+
+    console.log(`Exported schedule JSON: ${scheduleOutputPath}`);
+    console.log(`Exported control summary: ${controlExport.outputPath}`);
+  } finally {
+    store.close();
+  }
+}
+
+async function handleGitLabBatchDryRun(options) {
+  const stateManager = createGitLabStateManager();
+  const syncer = createGitLabSyncer(stateManager);
+
+  let batchEntries = [];
+  let sourceLabel = "sqlite";
+
+  if (fs.existsSync(syncConfig.syncControlDbPath) && !options.refresh) {
+    const store = new SyncControlStore(syncConfig.syncControlDbPath);
+    try {
+      if (store.countEntries() > 0) {
+        batchEntries = store.getNextBatch({
+          batchSize: options.batchSize,
+          since: options.since,
+          until: options.until,
+          respectSchedule: options.respectSchedule,
+        });
+      }
+    } finally {
+      store.close();
+    }
   }
 
-  return totalCreated;
+  if (batchEntries.length === 0) {
+    sourceLabel = "events-cache/api";
+    const loaded = await syncer.loadEvents({ refresh: options.refresh });
+    const expanded = syncer.expandEventsToSyncEntries(loaded.events, {
+      countPushCommits: options.countPushCommits,
+    });
+    const scoped = expanded.filter((entry) => {
+      if (options.since && entry.eventDate < options.since) {
+        return false;
+      }
+      if (options.until && entry.eventDate > options.until) {
+        return false;
+      }
+      return true;
+    });
+    batchEntries = scoped.slice(0, options.batchSize);
+  }
+
+  console.log("=== GitLab Sync Batch Dry Run ===");
+  console.log(`Source: ${sourceLabel}`);
+  console.log(`Batch size requested: ${options.batchSize}`);
+  console.log(`Entries selected: ${batchEntries.length}`);
+
+  for (const entry of batchEntries) {
+    const entryKey = entry.entry_key ?? entry.entryKey;
+    const eventTimestamp = entry.event_timestamp ?? entry.eventTimestamp;
+    const targetPath = entry.target_path ?? entry.targetPath;
+    console.log(`  ${entryKey} | ${eventTimestamp} -> ${targetPath}`);
+  }
+}
+
+async function handleGitLabBatchSync(options) {
+  if (options.dryRun) {
+    await handleGitLabBatchDryRun(options);
+    return;
+  }
+
+  requireSyncConfig([
+    "GITLAB_USERNAME",
+    "MIRROR_REPO_PATH",
+    "MIRROR_AUTHOR_EMAIL",
+    "MIRROR_AUTHOR_NAME",
+  ]);
+
+  const stateManager = createGitLabStateManager();
+  const syncer = createGitLabSyncer(stateManager);
+  const store = new SyncControlStore(syncConfig.syncControlDbPath);
+  const writer = new MirrorLogWriter({
+    repoPath: syncConfig.mirrorRepoPath,
+    logsRoot: syncConfig.mirrorLogsRoot,
+  });
+  const commander = new GitCommander({
+    repoPath: syncConfig.mirrorRepoPath,
+    authorEmail: syncConfig.mirrorAuthorEmail,
+    authorName: syncConfig.mirrorAuthorName,
+    remoteUrl: syncConfig.githubRemoteUrl,
+    targetBranch: syncConfig.githubTargetBranch,
+    quiet: syncConfig.gitSyncQuiet,
+  });
+
+  try {
+    commander.ensureRepoReady();
+    if (!commander.isWorkingTreeClean()) {
+      throw new Error(
+        `Mirror repository working tree is dirty: ${syncConfig.mirrorRepoPath}`,
+      );
+    }
+
+    if (store.countEntries() === 0 || options.refresh) {
+      const loaded = await syncer.loadEvents({ refresh: options.refresh });
+      const allExpanded = syncer.expandEventsToSyncEntries(loaded.events, {
+        countPushCommits: options.countPushCommits,
+      });
+      store.upsertEntries(allExpanded);
+      if (loaded.fetchedAt) {
+        store.setMetadata("cache_fetched_at", loaded.fetchedAt);
+      }
+    }
+
+    const batch = store.getNextBatch({
+      batchSize: options.batchSize,
+      since: options.since,
+      until: options.until,
+      respectSchedule: options.respectSchedule,
+    });
+
+    if (batch.length === 0) {
+      const summary = store.getProgressSummary();
+      console.log(
+        `No pending GitLab entries to sync. Progress: ${summary.synced}/${summary.total} (${summary.percentage}%)`,
+      );
+      if (options.exportControlRequested) {
+        const exported = store.exportControlSummary(options.exportControlPath);
+        console.log(`Exported control summary: ${exported.outputPath}`);
+      }
+      return;
+    }
+
+    const runId = `run-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomBytes(3).toString("hex")}`;
+    store.startRun({
+      runId,
+      mode: options.noPush ? "batch-local" : "batch-sync",
+      batchSize: options.batchSize,
+    });
+
+    const syncedItems = [];
+    const dateIncrements = new Map();
+    let localCommitCount = 0;
+
+    try {
+      for (const entry of batch) {
+        const writeResult = writer.appendEntry(entry);
+        let commitSha = commander.getHeadSha();
+
+        if (writeResult.touchedFiles.length > 0) {
+          const commitResult = commander.commitFilesWithDate({
+            filePaths: writeResult.touchedFiles,
+            message: writeResult.commitMessage,
+            isoDate: entry.event_timestamp,
+          });
+          commitSha = commitResult.commitSha;
+          if (commitResult.committed) {
+            localCommitCount += 1;
+          }
+        }
+
+        const syncedAt = new Date().toISOString();
+        syncedItems.push({
+          entryKey: entry.entry_key,
+          eventDate: entry.event_date,
+          commitSha,
+          batchId: runId,
+          syncedAt,
+        });
+
+        dateIncrements.set(
+          entry.event_date,
+          (dateIncrements.get(entry.event_date) ?? 0) + 1,
+        );
+      }
+
+      if (!options.noPush && localCommitCount > 0) {
+        commander.pushFastForward(syncConfig.githubTargetBranch);
+      }
+
+      store.markEntriesSyncedBatch(syncedItems);
+
+      for (const [dateKey, count] of dateIncrements.entries()) {
+        stateManager.markSynced(dateKey, count);
+      }
+
+      const firstItem = syncedItems[0];
+      const lastItem = syncedItems[syncedItems.length - 1];
+
+      store.finishRun({
+        runId,
+        entriesSynced: syncedItems.length,
+        firstEntryKey: firstItem.entryKey,
+        lastEntryKey: lastItem.entryKey,
+        firstCommitSha: firstItem.commitSha,
+        lastCommitSha: lastItem.commitSha,
+        status: "completed",
+      });
+
+      const summary = store.getProgressSummary();
+      stateManager.updateProgress({
+        cursorDate: lastItem.eventDate,
+        cursorEntryKey: lastItem.entryKey,
+        syncedContributions: summary.synced,
+        totalKnownContributions: summary.total,
+        remainingContributions: summary.remaining,
+        lastRunAt: new Date().toISOString(),
+        lastBatchCount: syncedItems.length,
+      });
+
+      const exported = store.exportControlSummary(options.exportControlPath);
+      console.log(
+        `Progress: ${summary.synced}/${summary.total} (${summary.percentage}%) | Batch: ${syncedItems.length} (${localCommitCount} new commits) | Remaining: ${summary.remaining} | Last date: ${lastItem.eventDate}`,
+      );
+      console.log(
+        `Push: ${options.noPush ? "SKIPPED (--no-push)" : localCommitCount > 0 ? "OK (fast-forward)" : "NONE"}`,
+      );
+      console.log(`Control summary exported: ${exported.outputPath}`);
+    } catch (error) {
+      store.finishRun({
+        runId,
+        entriesSynced: 0,
+        status: "failed",
+        errorMessage: error.message,
+      });
+      throw error;
+    }
+  } finally {
+    store.close();
+  }
+}
+
+async function handleBitbucket(options, { tolerant = false } = {}) {
+  if (!syncConfig.bitbucketEnabled) {
+    console.log(
+      "Bitbucket: SKIPPED (BITBUCKET_ENABLED=false). Set BITBUCKET_ENABLED=true to enable.",
+    );
+    return;
+  }
+
+  try {
+    const { fetchBitbucketCommits, normalizeBitbucketCalendar } =
+      await import("./fetchers/bitbucket.fetcher.mjs");
+    const stateManager = createBitbucketStateManager();
+    const rawCommits = await fetchBitbucketCommits();
+    const calendarEntries = normalizeBitbucketCalendar(rawCommits);
+    const calendarMap = {};
+    for (const item of calendarEntries) {
+      calendarMap[item.date] = item.count;
+    }
+
+    const pendingMap = stateManager.getPendingMap(calendarMap);
+    const pendingDates = Object.keys(pendingMap).sort();
+    const total = calendarEntries.reduce((sum, item) => sum + item.count, 0);
+    const missing = pendingDates.reduce(
+      (sum, dateKey) => sum + pendingMap[dateKey],
+      0,
+    );
+
+    console.log("=== Bitbucket Summary ===");
+    console.log(`Total: ${total}`);
+    console.log(`Pending days: ${pendingDates.length}`);
+    console.log(`Missing commits: ${missing}`);
+
+    if (options.dryRun) {
+      return;
+    }
+
+    console.log(
+      "Bitbucket incremental write is paused; dry summary reported only.",
+    );
+  } catch (error) {
+    if (!tolerant) {
+      throw error;
+    }
+    console.warn(
+      `Bitbucket: ERROR (ignored to keep GitLab running) - ${error.message}`,
+    );
+  }
+}
+
+async function runGitLabFlow(options) {
+  if (options.inspect) {
+    await handleGitLabInspect(options);
+    return;
+  }
+
+  if (options.status) {
+    handleGitLabStatus(options);
+    return;
+  }
+
+  if (options.plan) {
+    await handleGitLabPlan(options);
+    return;
+  }
+
+  if (options.syncBatch) {
+    await handleGitLabBatchSync(options);
+    return;
+  }
+
+  if (options.dryRun) {
+    await handleGitLabDryRun(options);
+    return;
+  }
+
+  await handleGitLabBatchSync(options);
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const target = args[0];
-  const flags = new Set(args.slice(1));
-  const isDryRun = flags.has("--dry-run");
-
-  if (!target || target === "--help" || target === "-h") {
+  const argv = process.argv.slice(2);
+  if (argv.length === 0) {
     printUsage();
-    process.exit(0);
-  }
-
-  if (
-    target === "gitlab-events" ||
-    (target === "gitlab" && flags.has("--inspect"))
-  ) {
-    await runGitLabEventsInspection(args.slice(1));
     return;
   }
 
-  const baseKeys = isDryRun
-    ? []
-    : ["mirrorRepoPath", "mirrorAuthorEmail", "githubRemoteUrl"];
-  const reports = [];
-
-  switch (target) {
-    case "gitlab":
-      requireSyncConfig([...baseKeys, "gitlabUsername"]);
-      reports.push(await collectGitLabReport());
-      break;
-
-    case "bitbucket":
-      requireSyncConfig([
-        ...baseKeys,
-        "bitbucketUsername",
-        "bitbucketToken",
-        "bitbucketWorkspace",
-      ]);
-      reports.push(await collectBitbucketReport());
-      break;
-
-    case "all":
-      requireSyncConfig([
-        ...baseKeys,
-        "gitlabUsername",
-        "bitbucketUsername",
-        "bitbucketToken",
-        "bitbucketWorkspace",
-      ]);
-      reports.push(await collectGitLabReport());
-      reports.push(await collectBitbucketReport());
-      break;
-
-    default:
-      console.error(`Unknown target: ${target}`);
-      printUsage();
-      process.exit(1);
-  }
-
-  if (isDryRun) {
-    printDryRunSummary(reports);
+  const options = parseCliArgs(argv);
+  if (options.help || !options.target) {
+    printUsage();
     return;
   }
 
-  const commander = new GitCommander();
-  let totalCreated = 0;
-
-  for (const report of reports) {
-    totalCreated += await applyReport(report, commander);
+  if (!VALID_TARGETS.has(options.target)) {
+    throw new Error(`Unsupported target: ${options.target}`);
   }
 
-  if (totalCreated > 0) {
-    const pushed = commander.push(syncConfig.githubTargetBranch);
-    if (!pushed) {
-      throw new Error("Failed to push commits to remote repository");
-    }
-    console.log(`\nPush completed. Total commits created: ${totalCreated}`);
-  } else {
-    console.log("\nNo pending commits to sync.");
+  if (options.target === "gitlab-events") {
+    await handleGitLabInspect(options);
+    return;
+  }
+
+  if (options.target === "gitlab") {
+    await runGitLabFlow(options);
+    return;
+  }
+
+  if (options.target === "bitbucket") {
+    await handleBitbucket(options, { tolerant: false });
+    return;
+  }
+
+  if (options.target === "all") {
+    await handleBitbucket(options, { tolerant: true });
+    await runGitLabFlow(options);
   }
 }
 
 main().catch((error) => {
-  console.error("Sync failed:", error.message);
-  process.exit(1);
+  console.error(`ERROR: ${error.message}`);
+  process.exitCode = 1;
 });
