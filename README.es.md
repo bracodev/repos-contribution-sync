@@ -1,10 +1,18 @@
-# Repos Contribution Sync
+# 🚀 Repos Contribution Sync
+
+[![Release](https://img.shields.io/github/v/release/bracodev/repos-contribution-sync?style=flat-square&logo=github)](https://github.com/bracodev/repos-contribution-sync/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/bracodev/repos-contribution-sync/ci.yml?branch=main&style=flat-square&logo=githubactions&label=tests)](https://github.com/bracodev/repos-contribution-sync/actions/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22.13.0-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![SQLite](https://img.shields.io/badge/sqlite-node%3Asqlite-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://nodejs.org/api/sqlite.html)
+[![Licencia: MIT](https://img.shields.io/github/license/bracodev/repos-contribution-sync?style=flat-square)](LICENSE)
+
+🌐 **Idioma:** [English](README.md) · Español
 
 Sincronizador incremental en Node.js (ESM) que refleja tu actividad de contribuciones de GitLab en un repositorio espejo privado de GitHub mediante bitácoras Markdown sanitizadas organizadas por año y mes bajo `gitlab-contributions/`.
 
 Bitbucket permanece deshabilitado por defecto (`BITBUCKET_ENABLED=false`) sin eliminar `src/fetchers/bitbucket.fetcher.mjs` ni sus pruebas unitarias.
 
-## Qué hace
+## ✨ Qué hace
 
 En lugar de crear commits vacíos (`0 files changed`) o exponer URLs de repositorios privados, esta herramienta:
 
@@ -13,14 +21,14 @@ En lugar de crear commits vacíos (`0 files changed`) o exponer URLs de reposito
 3. Agrega una fila Markdown pura por entrada en `gitlab-contributions/YYYY/MM-month/README.md` (o divide los meses con más de `200` entradas en un índice `README.md` más `week-01.md`..`week-05.md`).
 4. Crea un commit fechado por cada entrada y ejecuta un único `git push` fast-forward por lote para conservar el historial previo del espejo.
 
-## Requisitos
+## 📋 Requisitos
 
-- Node.js 22.13.0+ (probado con Node.js v26.15.0 ESM) con soporte nativo para `node:test` y `node:sqlite` (`DatabaseSync`).
-- Git instalado con acceso SSH no interactivo hacia el repositorio espejo.
-- `bash` (y `gh` CLI opcional para flujo de Pull Requests).
-- `dotenv` (`^17.2.3`).
+- **Node.js 22.13.0+** (probado con Node.js v26.15.0 ESM) con soporte nativo para `node:test` y `node:sqlite` (`DatabaseSync`).
+- **Git** instalado con acceso SSH no interactivo hacia el repositorio espejo.
+- **`bash`** (y `gh` CLI opcional para flujo de Pull Requests).
+- **`dotenv`** (`^17.2.3`).
 
-## Preparación, carpetas y permisos
+## 🛠️ Preparación, carpetas y permisos
 
 Instala dependencias, crea los directorios locales y otorga permisos de ejecución al runner y a los scripts:
 
@@ -44,7 +52,7 @@ stat -c "%U:%G %a %n" /tmp /tmp/gitlab-sync-sandbox 2>/dev/null
 sudo chown -R "$(id -u):$(id -g)" /tmp/gitlab-sync-sandbox
 ```
 
-## Configuración del repositorio espejo
+## 🪞 Configuración del repositorio espejo
 
 Clona tu repositorio espejo privado existente (recomendado para conservar commits previos):
 
@@ -69,7 +77,7 @@ git push -u origin main
 
 Mantén el repositorio espejo como **Private** y activa **Include private contributions on my profile** en GitHub. Usa un correo verificado en GitHub en `MIRROR_AUTHOR_EMAIL`.
 
-### Key SSH sin contraseña para Cron
+### 🔑 Key SSH sin contraseña para Cron
 
 Si tu `~/.ssh/id_rsa` por defecto solicita passphrase, `cron` no podrá hacer `push` de forma automática. Configura una key SSH dedicada sin contraseña únicamente para el repositorio espejo (recomendado como **Deploy Key** en GitHub con **Allow write access**):
 
@@ -82,7 +90,7 @@ env -i HOME="$HOME" PATH=/usr/bin:/bin git -C /ruta/al/repo-espejo push --dry-ru
 
 Ambos comandos deben responder sin pedir passphrase.
 
-## Configuración (`.env`)
+## ⚙️ Configuración (`.env`)
 
 Crea un archivo `.env` en la raíz del proyecto (cargado por `src/config/sync.config.mjs`):
 
@@ -136,7 +144,7 @@ MIRROR_AUTHOR_NAME=tu_nombre
 MIRROR_AUTHOR_EMAIL=tu@correo.com
 ```
 
-## Estructura de bitácoras en el espejo (Opción A)
+## 🗂️ Estructura de bitácoras en el espejo (Opción A)
 
 El `README.md` raíz del espejo permanece fijo. Todas las entradas nuevas viven bajo `gitlab-contributions/`:
 
@@ -159,7 +167,7 @@ gitlab-contributions/
 - Semanas acotadas al mes: `week-01` (días 01–07), `week-02` (08–14), `week-03` (15–21), `week-04` (22–28) y `week-05` (29–31).
 - Cada fila guarda solo metadatos sanitizados: timestamp UTC, ID del evento, hash corto del proyecto (`project-<hash>`), acción, referencia genérica/hasheada y parte (`1/N`).
 
-## Uso y scripts de npm
+## 💻 Uso y scripts de npm
 
 ```bash
 npm run test                       # Suite completa node:test (DOTENV_CONFIG_PATH=/dev/null)
@@ -189,7 +197,7 @@ Opciones útiles para `node src/index.mjs gitlab`:
 - `--no-push`: crea commits locales sin push (las entradas sí quedan marcadas como `synced` en SQLite).
 - `--show-layout`: muestra qué meses usan `README.md` único y cuáles se dividen por semana.
 
-## Configuración de Cron (intervalos de 5–15 min, todo el día mientras el PC esté encendido)
+## ⏰ Configuración de Cron (intervalos de 5–15 min, todo el día mientras el PC esté encendido)
 
 `cron` corre con un entorno mínimo y no carga `nvm` ni `~/.bashrc`. Siempre:
 
@@ -210,7 +218,7 @@ Monitorea los logs con:
 tail -f /ruta/al/estado/cron.log
 ```
 
-## Archivos de salida (dentro de `MIRROR_STATE_DIR`)
+## 🗄️ Archivos de salida (dentro de `MIRROR_STATE_DIR`)
 
 - `gitlab-events-cache.json` — Caché local sanitizado (Opción A).
 - `sync-control.sqlite` — Base de datos principal SQLite (`sync_entries`, `sync_runs`, `sync_metadata`).
@@ -221,7 +229,7 @@ tail -f /ruta/al/estado/cron.log
 - `sync.lock` — Lockfile atómico creado por `bin/sync` (flag `wx`) para evitar ejecuciones simultáneas.
 - `cron.log` — Salida combinada stdout/stderr de las corridas de cron.
 
-## Pruebas y scripts de sandbox
+## 🧪 Pruebas y scripts de sandbox
 
 ```bash
 npm run test
@@ -234,9 +242,17 @@ RUN_REMOTE_SANDBOX_TEST=1 DOTENV_CONFIG_PATH=/dev/null node --test tests/sandbox
 
 Nota: `tests/sandbox.lifecycle.test.mjs` elimina `SANDBOX_ROOT` en su hook `after()` usando `scripts/destroy-sandbox.sh`. Mantén `SANDBOX_ROOT` separado de tu directorio `prod`.
 
-## Estructura del proyecto
+## 📁 Estructura del proyecto
 
 ```text
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.yml
+│   │   ├── config.yml
+│   │   └── feature_request.yml
+│   ├── workflows/
+│   │   └── ci.yml
+│   └── pull_request_template.md
 ├── bin/
 │   └── sync
 ├── scripts/
@@ -274,15 +290,20 @@ Nota: `tests/sandbox.lifecycle.test.mjs` elimina `SANDBOX_ROOT` en su hook `afte
 │   └── sync-control.store.test.mjs
 ├── .env.sandbox
 ├── .gitignore
-├── package.json
-├── README.md
-├── README.es.md
+├── CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
+├── CONVENTIONS.md
 ├── LICENSE
-└── CONTRIBUTING.md
+├── package.json
+├── README.es.md
+├── README.md
+└── SECURITY.md
 ```
 
-## Flujo Git y Pull Requests
+## 🔀 Flujo Git y Pull Requests
 
 Al hacer merge con `gh`, conserva la rama `test/unit-and-smoke-suite` y no utilices `--delete-branch`.
 
-[Licencia](LICENSE) · [Contribuciones](CONTRIBUTING.md)
+## 📄 Licencia y comunidad
+
+[Licencia](LICENSE) · [Contribuciones](CONTRIBUTING.md) · [Código de conducta](CODE_OF_CONDUCT.md) · [Seguridad](SECURITY.md) · [Convenciones](CONVENTIONS.md)

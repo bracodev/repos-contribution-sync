@@ -1,56 +1,50 @@
-# Contributing to GitLab Contribution Sync
+# 🤝 Contributing to Repos Contribution Sync
 
 Thank you for your interest in contributing!
 
-## How to Contribute
+## 🚀 How to Contribute
 
-1. **Fork** the repository
-2. Create a **feature branch**: `git checkout -b feature/my-feature`
-3. **Commit** your changes: `git commit -m "feat: add new feature"`
-4. **Push** to the branch: `git push origin feature/my-feature`
-5. Open a **Pull Request**
-
-## Development Setup
+1. Fork the repository.
+2. Create a branch from `main` (for example: `feat/my-feature` or `fix/my-fix`).
+3. Make your changes following `CONVENTIONS.md` and ES module (`.mjs`) patterns.
+4. Run the automated test suite before pushing:
 
 ```bash
-# Clone your fork
-git clone git@github.com:yourusername/gitlab-contribution-sync.git
-cd gitlab-contribution-sync
+DOTENV_CONFIG_PATH=/dev/null npm test
+```
 
-# Install dependencies
+5. Commit using [Conventional Commits](https://www.conventionalcommits.org/):
+   - `feat:` new feature
+   - `fix:` bug fix
+   - `refactor:` code refactoring
+   - `test:` test additions or fixes
+   - `docs:` documentation updates
+   - `chore:` maintenance tasks
+6. Push your branch and open a Pull Request using the PR template.
+
+## 🛠️ Development Setup
+
+```bash
+git clone git@github.com:bracodev/repos-contribution-sync.git
+cd repos-contribution-sync
 npm install
-
-# Run in development
-bin/sync all
+chmod +x bin/sync scripts/create-sandbox.sh scripts/destroy-sandbox.sh scripts/remote-sandbox.sh
 ```
 
-## Code Style
+## 🧪 Testing Guidelines
 
-- Use ES modules (`.mjs`)
-- Follow existing module structure
-- Add JSDoc comments for new functions
-
-## Testing
-
-Run the sync manually to test:
+- Always keep tests isolated from `.env` by using `DOTENV_CONFIG_PATH=/dev/null`.
+- Do not commit `.env`, `.env.local`, real tokens, or private repository URLs.
+- For sandbox lifecycle checks, use `.env.sandbox` with paths outside your production mirror directory.
 
 ```bash
-bin/sync gitlab
-bin/sync bitbucket
+npm run test
+npm run test:sandbox
+npm run test:dry-run
 ```
 
-Check logs in `logs/sync.log`.
+## 🔀 Pull Request Rules
 
-## Commit Messages
-
-Follow [Conventional Commits](https://www.conventionalcommits.org/):
-
-- `feat:` new feature
-- `fix:` bug fix
-- `refactor:` code refactoring
-- `docs:` documentation changes
-- `chore:` maintenance
-
-## Questions?
-
-Open an issue for bugs or feature requests.
+- Keep PRs focused and small.
+- Describe what changed and how it was verified.
+- When merging via `gh`, preserve `test/unit-and-smoke-suite` and do not pass `--delete-branch`.
