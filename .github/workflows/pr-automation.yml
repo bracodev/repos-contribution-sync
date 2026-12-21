@@ -16,16 +16,17 @@ jobs:
       - name: Assign reviewer and label
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           REPO_OWNER: bracodev
         run: |
-          if [ "$PR_AUTHOR" != "bracodev" ]; then
-            gh pr edit "$PR_NUMBER" --add-reviewer bracodev || true
+          if [ "$PR_AUTHOR" != "$REPO_OWNER" ]; then
+            gh pr edit "$PR_NUMBER" --repo "$GH_REPO" --add-reviewer "$REPO_OWNER" || true
           fi
 
-          LOWER_TITLE=$(echo "$PR_TITLE" | tr '[:upper:]' '[:lower:]')
+          LOWER_TITLE=$(printf '%s' "$PR_TITLE" | tr '[:upper:]' '[:lower:]')
           LABEL=""
 
           case "$LOWER_TITLE" in
@@ -38,7 +39,7 @@ jobs:
           esac
 
           if [ -n "$LABEL" ]; then
-            gh pr edit "$PR_NUMBER" --add-label "$LABEL" || true
+            gh pr edit "$PR_NUMBER" --repo "$GH_REPO" --add-label "$LABEL" || true
           fi
 
   on-merged:
@@ -48,7 +49,8 @@ jobs:
       - name: Thank contributor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          gh pr comment "$PR_NUMBER" --body "Thanks @$PR_AUTHOR for your contribution! PR merged 🎉"
+          gh pr comment "$PR_NUMBER" --repo "$GH_REPO" --body "Thanks @$PR_AUTHOR for your contribution! PR merged 🎉"
