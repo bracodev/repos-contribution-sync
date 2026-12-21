@@ -1,0 +1,71 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in repos-contribution-sync
+title: "fix: "
+labels: ["bug"]
+body:
+
+  - type: textarea
+    attributes:
+      label: Operating System
+      description: What operating system are you using?
+      placeholder: "Example: macOS Big Sur"
+      value: operating system
+    validations:
+      required: true
+
+  - type: dropdown
+    attributes:
+      label: Version
+      description: What version of our software are you running?
+      multiple: false
+      options:
+        - 2.0.x (Lastes)
+        - 1.0.0 (Edge)
+      default: 0
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: What went wrong and what did you expect to happen?
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js version, OS, and repo release tag (e.g. Node v26.15.0, Ubuntu 24.04, v2.0.0)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `npm run sync:gitlab:batch:dry-run`
+        2. See error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs / Output
+      description: Remove any tokens, emails, or private repository URLs before pasting.
+      render: shell
+
+  - type: checkboxes
+    attributes:
+      label: Code of Conduct
+      description: The Code of Conduct helps create a safe space for everyone. We require
+        that everyone agrees to it.
+      options:
+        - label: I agree to follow this project's [Code of Conduct](link/to/coc)
+          required: true
+  - type: markdown
+    attributes:
+      value: "Thanks for completing our form!"
