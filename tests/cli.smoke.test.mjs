@@ -51,4 +51,46 @@ describe("CLI and bin/sync smoke tests", () => {
       /SKIPPED: another sync process is already running/,
     );
   });
+
+  it("skips Bitbucket gracefully when BITBUCKET_ENABLED is false", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["src/index.mjs", "bitbucket", "--dry-run"],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          DOTENV_CONFIG_PATH: "/dev/null",
+          MIRROR_STATE_DIR: fixture.stateDir,
+        },
+      },
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(
+      result.stdout,
+      /Bitbucket: SKIPPED \(BITBUCKET_ENABLED=false\)/,
+    );
+  });
+
+  it("reports SQLite status without DEP0187 deprecation warnings", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["src/index.mjs", "gitlab", "--status"],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          DOTENV_CONFIG_PATH: "/dev/null",
+          MIRROR_STATE_DIR: fixture.stateDir,
+        },
+      },
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /Progress: 0\/0 \(0%\)/);
+    assert.doesNotMatch(result.stderr, /DEP0187/);
+  });
 });
