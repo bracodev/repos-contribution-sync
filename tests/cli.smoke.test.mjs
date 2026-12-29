@@ -31,6 +31,7 @@ describe("CLI and bin/sync smoke tests", () => {
     const lockPath = path.join(fixture.stateDir, "sync.lock");
     fs.writeFileSync(lockPath, "999999", "utf8");
 
+    const isolatedDbPath = path.join(fixture.stateDir, "sync-control.sqlite");
     const result = spawnSync("./bin/sync", ["gitlab"], {
       encoding: "utf8",
       env: {
@@ -39,6 +40,7 @@ describe("CLI and bin/sync smoke tests", () => {
         DOTENV_CONFIG_PATH: "/dev/null",
         MIRROR_REPO_PATH: fixture.mirrorDir,
         MIRROR_STATE_DIR: fixture.stateDir,
+        SYNC_CONTROL_DB_PATH: isolatedDbPath,
         MIRROR_AUTHOR_EMAIL: "runner@example.com",
         GITHUB_REMOTE_URL: fixture.remoteDir,
         GITLAB_USERNAME: "bracodev",
@@ -53,6 +55,7 @@ describe("CLI and bin/sync smoke tests", () => {
   });
 
   it("rejects removed bitbucket target with non-zero exit code", () => {
+    const isolatedDbPath = path.join(fixture.stateDir, "sync-control.sqlite");
     const result = spawnSync(
       process.execPath,
       ["src/index.mjs", "bitbucket", "--dry-run"],
@@ -63,6 +66,7 @@ describe("CLI and bin/sync smoke tests", () => {
           HOME: process.env.HOME,
           DOTENV_CONFIG_PATH: "/dev/null",
           MIRROR_STATE_DIR: fixture.stateDir,
+          SYNC_CONTROL_DB_PATH: isolatedDbPath,
         },
       },
     );
@@ -72,6 +76,7 @@ describe("CLI and bin/sync smoke tests", () => {
   });
 
   it("reports SQLite status without DEP0187 deprecation warnings", () => {
+    const isolatedDbPath = path.join(fixture.stateDir, "sync-control.sqlite");
     const result = spawnSync(
       process.execPath,
       ["src/index.mjs", "gitlab", "--status"],
@@ -82,6 +87,7 @@ describe("CLI and bin/sync smoke tests", () => {
           HOME: process.env.HOME,
           DOTENV_CONFIG_PATH: "/dev/null",
           MIRROR_STATE_DIR: fixture.stateDir,
+          SYNC_CONTROL_DB_PATH: isolatedDbPath,
         },
       },
     );
