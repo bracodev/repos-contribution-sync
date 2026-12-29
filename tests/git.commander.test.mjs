@@ -1,39 +1,31 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { syncConfig } from "../src/config/sync.config.mjs";
 import { GitCommander } from "../src/lib/git.commander.mjs";
 import { createTempGitFixture } from "./helpers/temp-git.helper.mjs";
-
-const configBackup = {
-  mirrorRepoPath: syncConfig.mirrorRepoPath,
-  mirrorAuthorEmail: syncConfig.mirrorAuthorEmail,
-  mirrorAuthorName: syncConfig.mirrorAuthorName,
-  githubRemoteUrl: syncConfig.githubRemoteUrl,
-  githubTargetBranch: syncConfig.githubTargetBranch,
-};
 
 describe("GitCommander", () => {
   let fixture;
 
   beforeEach(() => {
     fixture = createTempGitFixture();
-    syncConfig.mirrorRepoPath = fixture.mirrorDir;
-    syncConfig.mirrorAuthorEmail = "runner@example.com";
-    syncConfig.mirrorAuthorName = "bracodev";
-    syncConfig.githubRemoteUrl = fixture.remoteDir;
-    syncConfig.githubTargetBranch = "main";
   });
 
   afterEach(() => {
     fixture.cleanup();
-    Object.assign(syncConfig, configBackup);
   });
 
   it("creates dated empty commits and pushes to local bare remote", (t) => {
     const repoKey = "local/mirror-fixture";
     const repoContributions = new Map();
+
+    // Se inyectan los datos del fixture directamente en el constructor.
     const commander = new GitCommander({
+      repoPath: fixture.mirrorDir,
+      authorEmail: "runner@example.com",
+      authorName: "bracodev",
+      remoteUrl: fixture.remoteDir,
+      targetBranch: "main",
       commitMessage: "test: mirror sync",
       quiet: true,
     });

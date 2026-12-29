@@ -21,7 +21,9 @@ export function createTempGitFixture() {
   execFileSync("git", ["config", "user.email", "runner@example.com"], {
     cwd: mirrorDir,
   });
-
+  execFileSync("git", ["config", "core.hooksPath", "/dev/null"], {
+    cwd: mirrorDir,
+  });
   fs.writeFileSync(path.join(mirrorDir, "README.md"), "# Mirror\n", "utf8");
   execFileSync("git", ["add", "README.md"], { cwd: mirrorDir });
   execFileSync("git", ["commit", "-m", "chore: init"], { cwd: mirrorDir });

@@ -52,7 +52,7 @@ describe("CLI and bin/sync smoke tests", () => {
     );
   });
 
-  it("skips Bitbucket gracefully when BITBUCKET_ENABLED is false", () => {
+  it("rejects removed bitbucket target with non-zero exit code", () => {
     const result = spawnSync(
       process.execPath,
       ["src/index.mjs", "bitbucket", "--dry-run"],
@@ -67,11 +67,8 @@ describe("CLI and bin/sync smoke tests", () => {
       },
     );
 
-    assert.equal(result.status, 0);
-    assert.match(
-      result.stdout,
-      /Bitbucket: SKIPPED \(BITBUCKET_ENABLED=false\)/,
-    );
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unsupported target: bitbucket/);
   });
 
   it("reports SQLite status without DEP0187 deprecation warnings", () => {

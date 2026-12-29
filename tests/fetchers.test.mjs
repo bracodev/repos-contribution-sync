@@ -15,19 +15,11 @@ import {
   resetMetrics,
 } from "./helpers/metrics.reporter.mjs";
 
-const configBackup = {
-  gitlabUsername: syncConfig.gitlabUsername,
-  bitbucketUsername: syncConfig.bitbucketUsername,
-  bitbucketToken: syncConfig.bitbucketToken,
-  bitbucketWorkspace: syncConfig.bitbucketWorkspace,
-};
-
 describe("fetchers", () => {
   const originalFetch = globalThis.fetch;
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    Object.assign(syncConfig, configBackup);
   });
 
   after((t) => {
@@ -40,18 +32,22 @@ describe("fetchers", () => {
   });
 
   it("normalizes and sorts GitLab calendar ascending", async () => {
-    syncConfig.gitlabUsername = "bracodev";
+    const gitlabConfig = {
+      ...syncConfig,
+      gitlabUsername: "bracodev",
+    };
     let requestedUrl = "";
 
     globalThis.fetch = async (url) => {
       requestedUrl = String(url);
       return {
         ok: true,
+        text: async () => "",
         json: async () => ({ "2026-12-20": "2", "2026-12-10": "1" }),
       };
     };
 
-    const raw = await fetchGitLabCalendar();
+    const raw = await fetchGitLabCalendar(gitlabConfig);
     assert.equal(
       requestedUrl,
       "https://gitlab.com/users/bracodev/calendar.json",
@@ -68,9 +64,12 @@ describe("fetchers", () => {
   });
 
   it("paginates Bitbucket repositories and commits while skipping invalid dates", async () => {
-    syncConfig.bitbucketUsername = "user";
-    syncConfig.bitbucketToken = "token";
-    syncConfig.bitbucketWorkspace = "my space";
+    const bitbucketConfig = {
+      ...syncConfig,
+      bitbucketUsername: "user",
+      bitbucketToken: "token",
+      bitbucketWorkspace: "my space",
+    };
 
     const responses = new Map([
       [
@@ -96,12 +95,16 @@ describe("fetchers", () => {
     globalThis.fetch = async (url) => {
       const payload = responses.get(String(url));
       if (!payload) {
-        return { ok: false, status: 404 };
+        return { ok: false, status: 404, text: async () => "Not Found" };
       }
-      return { ok: true, json: async () => payload };
+      return {
+        ok: true,
+        text: async () => "",
+        json: async () => payload,
+      };
     };
 
-    const raw = await fetchBitbucketCommits();
+    const raw = await fetchBitbucketCommits(bitbucketConfig);
     const normalized = normalizeBitbucketCalendar(raw);
     const total = normalized.reduce((sum, item) => sum + item.count, 0);
     recordRepoContributions("bitbucket/my space/repo a", total);

@@ -6,6 +6,15 @@ import { afterEach, describe, it } from "node:test";
 import { GitLabCalendarSync } from "../src/fetchers/gitlab-calendar.sync.mjs";
 import { StateManager } from "../src/lib/state.manager.mjs";
 
+/**
+ * Construye una URL base limpia para aislar los mocks de API en pruebas.
+ *
+ * @returns {string} URL base de GitLab API v4.
+ */
+function getMockBaseUrl() {
+  return "https://gitlab.com/api/v4";
+}
+
 describe("GitLabCalendarSync", () => {
   const originalFetch = globalThis.fetch;
   const tempDirs = [];
@@ -24,13 +33,13 @@ describe("GitLabCalendarSync", () => {
     const stateManager = new StateManager(path.join(tempDir, "gitlab.json"));
     stateManager.markSynced("2026-12-01", 2);
 
-    const page1Url = "https://gitlab.com/api/v4/users/42/events?per_page=100";
-    const page2Url =
-      "https://gitlab.com/api/v4/users/42/events?per_page=100&page=2";
+    const baseUrl = getMockBaseUrl();
+    const page1Url = `${baseUrl}/users/42/events?per_page=100`;
+    const page2Url = `${baseUrl}/users/42/events?per_page=100&page=2`;
 
-    globalThis.fetch = async (url) => {
+    const mockFetch = async (url) => {
       const value = String(url);
-      if (value.includes("/users?username=")) {
+      if (value.startsWith(`${baseUrl}/users?username=`)) {
         return {
           ok: true,
           json: async () => [{ id: 42 }],
@@ -72,12 +81,17 @@ describe("GitLabCalendarSync", () => {
     const syncer = new GitLabCalendarSync({
       username: "bracodev",
       token: "glpat-test",
+      baseUrl,
+      cacheFile: path.join(tempDir, "gitlab-events-cache.json"),
       stateManager,
       timeZone: "UTC",
+      fetchImpl: mockFetch,
     });
 
+    // Fuerza consulta al mock para no depender de caché previo en disco.
     const calendar = await syncer.fetchAllContributions({
       countPushCommits: true,
+      refresh: true,
     });
     const range = syncer.summarizeCalendarRange(calendar);
     const pending = syncer.getPendingContributions(calendar);
@@ -99,19 +113,20 @@ describe("GitLabCalendarSync", () => {
     );
     tempDirs.push(tempDir);
 
+    const baseUrl = getMockBaseUrl();
     const cacheFile = path.join(tempDir, "gitlab-events-cache.json");
     let apiCalls = 0;
 
     const mockFetch = async (url) => {
       apiCalls += 1;
       const value = String(url);
-      if (value.includes("/users?username=")) {
+      if (value.startsWith(`${baseUrl}/users?username=`)) {
         return {
           ok: true,
           json: async () => [{ id: 77 }],
         };
       }
-      if (value.includes("/users/77/events")) {
+      if (value.startsWith(`${baseUrl}/users/77/events`)) {
         return {
           ok: true,
           headers: new Headers(),
@@ -131,12 +146,13 @@ describe("GitLabCalendarSync", () => {
           ],
         };
       }
-      return { ok: false, status: 404 };
+      return { ok: false, status: 404, statusText: "Not Found" };
     };
 
     const syncer = new GitLabCalendarSync({
       username: "bracodev",
       token: "glpat-test",
+      baseUrl,
       timeZone: "UTC",
       cacheFile,
       fetchImpl: mockFetch,
@@ -167,6 +183,7 @@ describe("GitLabCalendarSync", () => {
   it("expands events into sequential entries and chooses weekly files when month exceeds threshold", () => {
     const syncer = new GitLabCalendarSync({
       username: "bracodev",
+      baseUrl: getMockBaseUrl(),
       timeZone: "UTC",
       logsRoot: "gitlab-contributions",
       monthSplitThreshold: 3,
