@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { syncConfig } from "../config/sync.config.mjs";
+import { writeJsonAtomically } from "../lib/atomic-json.util.mjs";
+import { readEntryField } from "./sync-entry.normalizer.mjs";
+
 
 const SECONDS_PER_MINUTE = 60;
 const MS_PER_SECOND = 1000;
@@ -11,22 +14,6 @@ const MAX_ACTIVE_WINDOW_STEPS = 48 * 60;
 
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
-}
-
-function readEntryField(entry, camelKey, snakeKey, fallbackValue = "") {
-  if (!entry || typeof entry !== "object") {
-    return fallbackValue;
-  }
-
-  if (entry[camelKey] !== undefined && entry[camelKey] !== null) {
-    return entry[camelKey];
-  }
-
-  if (entry[snakeKey] !== undefined && entry[snakeKey] !== null) {
-    return entry[snakeKey];
-  }
-
-  return fallbackValue;
 }
 
 function createSeededRandom(seed) {

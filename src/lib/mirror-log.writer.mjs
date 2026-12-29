@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { syncConfig } from "../config/sync.config.mjs";
+import { readEntryField } from "./sync-entry.normalizer.mjs";
 
 const DEFAULT_LOGS_ROOT = "gitlab-contributions";
 const DEFAULT_MONTH_SPLIT_THRESHOLD = 200;
@@ -79,22 +80,6 @@ function normalizeSplitThreshold(threshold) {
   }
 
   return parsed;
-}
-
-function readEntryField(entry, camelKey, snakeKey, fallbackValue = "") {
-  if (!entry || typeof entry !== "object") {
-    return fallbackValue;
-  }
-
-  if (entry[camelKey] !== undefined && entry[camelKey] !== null) {
-    return entry[camelKey];
-  }
-
-  if (entry[snakeKey] !== undefined && entry[snakeKey] !== null) {
-    return entry[snakeKey];
-  }
-
-  return fallbackValue;
 }
 
 export function getWeekOfMonth(eventDate) {

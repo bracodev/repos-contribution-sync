@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { syncConfig } from "../config/sync.config.mjs";
+import { writeJsonAtomically } from "../lib/atomic-json.util.mjs";
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DEFAULT_STATE_FILENAME = "gitlab-state.json";
@@ -121,30 +122,6 @@ function resolveStatePaths(stateFileOrOptions) {
     stateFilePath: path.join(fallbackDir, DEFAULT_STATE_FILENAME),
     progressFilePath: path.join(fallbackDir, DEFAULT_PROGRESS_FILENAME),
   };
-}
-
-function writeJsonAtomically(targetPath, data) {
-  if (!isNonEmptyString(targetPath)) {
-    throw new Error("writeJsonAtomically requires a non-empty target path");
-  }
-
-  const resolvedPath = path.resolve(targetPath.trim());
-  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
-
-  const tempFilePath = `${resolvedPath}.${process.pid}.tmp`;
-  const serialized = `${JSON.stringify(data, null, 2)}\n`;
-
-  try {
-    fs.writeFileSync(tempFilePath, serialized, "utf8");
-    fs.renameSync(tempFilePath, resolvedPath);
-  } catch (error) {
-    if (fs.existsSync(tempFilePath)) {
-      fs.unlinkSync(tempFilePath);
-    }
-    throw error;
-  }
-
-  return resolvedPath;
 }
 
 export class StateManager {
