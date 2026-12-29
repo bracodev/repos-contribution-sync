@@ -1,10 +1,16 @@
-import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
+import { syncConfig, validateSyncConfig } from "../config/sync.config.mjs";
 
 const BITBUCKET_API_BASE = "https://api.bitbucket.org/2.0";
 
-function buildAuthHeaders() {
-  const token = syncConfig.bitbucketToken.trim();
-  const username = syncConfig.bitbucketUsername.trim();
+/**
+ * Construye las cabeceras de autenticación para la API v2 de Bitbucket.
+ *
+ * @param {Record<string, unknown>} config Configuración efectiva.
+ * @returns {Record<string, string>} Cabeceras HTTP.
+ */
+function buildAuthHeaders(config) {
+  const token = String(config.bitbucketToken ?? "").trim();
+  const username = String(config.bitbucketUsername ?? "").trim();
   const authMode = process.env.BITBUCKET_AUTH_MODE?.trim().toLowerCase();
 
   if (
@@ -44,11 +50,22 @@ function buildAuthHeaders() {
   };
 }
 
-async function fetchJsonWithAuthFallback(url) {
-  const response = await fetch(url, { headers: buildAuthHeaders() });
+/**
+ * Solicita un recurso JSON de Bitbucket lanzando error descriptivo si falla.
+ *
+ * @param {string} url URL completa a consultar.
+ * @param {Record<string, unknown>} config Configuración efectiva.
+ * @returns {Promise<unknown>} Cuerpo JSON parseado.
+ */
+async function fetchJsonWithAuthFallback(url, config) {
+  const response = await fetch(url, { headers: buildAuthHeaders(config) });
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    // Protege contra mocks de fetch en pruebas que no implementan response.text().
+    const body =
+      typeof response.text === "function"
+        ? await response.text().catch(() => "")
+        : "";
     throw new Error(
       `Bitbucket API error (${response.status}): ${url}${body ? ` - ${body}` : ""}`,
     );
@@ -57,12 +74,19 @@ async function fetchJsonWithAuthFallback(url) {
   return response.json();
 }
 
-async function fetchAllPages(initialUrl) {
+/**
+ * Recorre todas las páginas (`next`) de un endpoint paginado de Bitbucket.
+ *
+ * @param {string} initialUrl Primera URL a consultar.
+ * @param {Record<string, unknown>} config Configuración efectiva.
+ * @returns {Promise<Array<Record<string, unknown>>>} Elementos acumulados.
+ */
+async function fetchAllPages(initialUrl, config) {
   const items = [];
   let nextUrl = initialUrl;
 
   while (nextUrl) {
-    const payload = await fetchJsonWithAuthFallback(nextUrl);
+    const payload = await fetchJsonWithAuthFallback(nextUrl, config);
     if (Array.isArray(payload.values)) {
       items.push(...payload.values);
     }
@@ -72,6 +96,12 @@ async function fetchAllPages(initialUrl) {
   return items;
 }
 
+/**
+ * Convierte una fecha ISO a `YYYY-MM-DD` o `null` si no es válida.
+ *
+ * @param {unknown} value Valor de fecha.
+ * @returns {string | null} Fecha ISO corta.
+ */
 function toIsoDate(value) {
   if (!value) {
     return null;
@@ -83,16 +113,24 @@ function toIsoDate(value) {
   return parsed.toISOString().slice(0, 10);
 }
 
-export async function fetchBitbucketCommits() {
-  requireSyncConfig([
+/**
+ * Obtiene el calendario de commits de un workspace de Bitbucket.
+ *
+ * @param {Record<string, unknown>} [config=syncConfig] Configuración inyectada para tests o multi-entorno.
+ * @returns {Promise<Record<string, number>>} Mapa de fechas a cantidad de commits.
+ */
+export async function fetchBitbucketCommits(config = syncConfig) {
+  const effectiveConfig = config ?? syncConfig;
+  validateSyncConfig(effectiveConfig, [
     "bitbucketUsername",
     "bitbucketToken",
     "bitbucketWorkspace",
   ]);
 
-  const workspace = encodeURIComponent(syncConfig.bitbucketWorkspace);
+  const workspace = encodeURIComponent(effectiveConfig.bitbucketWorkspace);
   const repositories = await fetchAllPages(
     `${BITBUCKET_API_BASE}/repositories/${workspace}?pagelen=100`,
+    effectiveConfig,
   );
 
   const calendar = {};
@@ -103,13 +141,14 @@ export async function fetchBitbucketCommits() {
       continue;
     }
 
-    const encodedRepo = fullName
+    const encodedRepo = String(fullName)
       .split("/")
       .map((segment) => encodeURIComponent(segment))
       .join("/");
 
     const commits = await fetchAllPages(
       `${BITBUCKET_API_BASE}/repositories/${encodedRepo}/commits?pagelen=100`,
+      effectiveConfig,
     );
 
     for (const commit of commits) {
@@ -124,6 +163,12 @@ export async function fetchBitbucketCommits() {
   return calendar;
 }
 
+/**
+ * Normaliza y filtra el mapa de fechas de Bitbucket conservando conteos positivos.
+ *
+ * @param {Record<string, number>} calendar Mapa de fechas a conteos.
+ * @returns {Array<{ date: string, count: number }>} Lista ordenada por fecha.
+ */
 export function normalizeBitbucketCalendar(calendar) {
   return Object.entries(calendar || {})
     .map(([date, count]) => ({

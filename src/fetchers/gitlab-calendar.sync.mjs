@@ -6,6 +6,7 @@ import {
   getWeekOfMonth,
   resolveMonthTargetPath,
 } from "../lib/mirror-log.writer.mjs";
+import { writeJsonAtomically } from "../lib/atomic-json.util.mjs";
 
 const CACHE_SCHEMA_VERSION = 1;
 const DEFAULT_PER_PAGE = 100;
@@ -195,28 +196,6 @@ function sanitizeGitLabEvent(rawEvent, { timeZone, includeRawRef = false }) {
     refName,
     weight,
   };
-}
-
-function writeJsonAtomically(targetPath, data) {
-  const resolvedPath = path.resolve(targetPath);
-  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
-  const tempFilePath = `${resolvedPath}.${process.pid}.tmp`;
-
-  try {
-    fs.writeFileSync(
-      tempFilePath,
-      `${JSON.stringify(data, null, 2)}\n`,
-      "utf8",
-    );
-    fs.renameSync(tempFilePath, resolvedPath);
-  } catch (error) {
-    if (fs.existsSync(tempFilePath)) {
-      fs.unlinkSync(tempFilePath);
-    }
-    throw error;
-  }
-
-  return resolvedPath;
 }
 
 function sortEventsAscending(events) {
