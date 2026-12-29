@@ -13,6 +13,12 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
-.mirrors/
-.state/
+.mirrors/*
+
+.data/*
+.data/*.sqlite*
+*.sqlite
+
+.state/*
 *.code.md
+
