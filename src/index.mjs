@@ -1,9 +1,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { requireSyncConfig, syncConfig } from "./config/sync.config.mjs";
+import { syncConfig, validateSyncConfig } from "./config/sync.config.mjs";
 import { GitLabCalendarSync } from "./fetchers/gitlab-calendar.sync.mjs";
 import { GitCommander } from "./lib/git.commander.mjs";
+import {
+  consumeJitterFlag,
+  normalizeJitterRange,
+} from "./lib/jitter-options.util.mjs";
 import {
   MirrorLogWriter,
   summarizeMonthLayout,
@@ -17,23 +21,33 @@ import { SyncControlStore } from "./lib/sync-control.store.mjs";
 
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const ACTIVE_HOURS_PATTERN = /^(\d{1,2})-(\d{1,2})$/;
-const VALID_TARGETS = new Set(["gitlab", "bitbucket", "all", "gitlab-events"]);
+const VALID_TARGETS = new Set(["gitlab", "all", "gitlab-events"]);
 const DEFAULT_INSPECT_LIMIT = 20;
 const MAX_DRY_RUN_DATES_INLINE = 20;
 const MAX_RECENT_RUNS_PRINTED = 5;
 
+/**
+ * Verifica si un valor es un string no vacío tras recortar espacios.
+ *
+ * @param {unknown} value Valor a evaluar.
+ * @returns {boolean} `true` si es string no vacío.
+ */
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+/**
+ * Imprime la ayuda del CLI en stdout.
+ *
+ * @returns {void}
+ */
 function printUsage() {
   const lines = [
     "Usage: node src/index.mjs <target> [options]",
     "",
     "Targets:",
     "  gitlab                 Sync GitLab activity incrementally (or combine with flags)",
-    "  bitbucket              Sync Bitbucket activity (skipped when BITBUCKET_ENABLED=false)",
-    "  all                    Run enabled providers without blocking GitLab on Bitbucket",
+    "  all                    Run enabled GitLab sync flow",
     "  gitlab-events          Inspect sanitized GitLab events and cache status",
     "",
     "Options:",
@@ -66,6 +80,13 @@ function printUsage() {
   console.log(lines.join("\n"));
 }
 
+/**
+ * Parsea una opción entera positiva.
+ *
+ * @param {string} name Nombre de la opción.
+ * @param {unknown} rawValue Valor recibido.
+ * @returns {number} Entero positivo.
+ */
 function parsePositiveIntOption(name, rawValue) {
   const parsed = Number.parseInt(String(rawValue), 10);
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -74,6 +95,13 @@ function parsePositiveIntOption(name, rawValue) {
   return parsed;
 }
 
+/**
+ * Parsea una opción entera no negativa.
+ *
+ * @param {string} name Nombre de la opción.
+ * @param {unknown} rawValue Valor recibido.
+ * @returns {number} Entero no negativo.
+ */
 function parseNonNegativeIntOption(name, rawValue) {
   const parsed = Number.parseInt(String(rawValue), 10);
   if (!Number.isFinite(parsed) || parsed < 0) {
@@ -82,6 +110,13 @@ function parseNonNegativeIntOption(name, rawValue) {
   return parsed;
 }
 
+/**
+ * Parsea una fecha `YYYY-MM-DD`.
+ *
+ * @param {string} name Nombre de la opción.
+ * @param {unknown} rawValue Valor recibido.
+ * @returns {string} Fecha validada.
+ */
 function parseDateOption(name, rawValue) {
   if (!isNonEmptyString(rawValue) || !DATE_ONLY_PATTERN.test(rawValue.trim())) {
     throw new Error(
@@ -91,6 +126,12 @@ function parseDateOption(name, rawValue) {
   return rawValue.trim();
 }
 
+/**
+ * Parsea el rango horario `--active-hours`.
+ *
+ * @param {unknown} rawValue Valor recibido.
+ * @returns {{ activeStartHour: number | null, activeEndHour: number | null }} Ventana horaria.
+ */
 function parseActiveHoursOption(rawValue) {
   if (!isNonEmptyString(rawValue)) {
     throw new Error(
@@ -125,6 +166,15 @@ function parseActiveHoursOption(rawValue) {
   return { activeStartHour: startHour, activeEndHour: endHour };
 }
 
+/**
+ * Consume el valor obligatorio de una opción (`--flag val` o `--flag=val`).
+ *
+ * @param {string[]} argv Argumentos completos.
+ * @param {number} index Índice actual.
+ * @param {string} optionName Nombre de la opción.
+ * @param {string | undefined} inlineValue Valor inline tras `=`.
+ * @returns {{ value: string, nextIndex: number }} Valor e índice actualizado.
+ */
 function consumeOptionValue(argv, index, optionName, inlineValue) {
   if (inlineValue !== undefined) {
     return { value: inlineValue, nextIndex: index };
@@ -138,6 +188,15 @@ function consumeOptionValue(argv, index, optionName, inlineValue) {
   return { value: nextArg, nextIndex: index + 1 };
 }
 
+/**
+ * Consume una ruta opcional para flags tipo `--export-control [path]`.
+ *
+ * @param {string[]} argv Argumentos completos.
+ * @param {number} index Índice actual.
+ * @param {string | undefined} inlineValue Valor inline tras `=`.
+ * @param {string} fallbackPath Ruta por defecto.
+ * @returns {{ value: string, nextIndex: number }} Ruta e índice actualizado.
+ */
 function consumeOptionalPath(argv, index, inlineValue, fallbackPath) {
   if (inlineValue !== undefined && isNonEmptyString(inlineValue)) {
     return { value: inlineValue.trim(), nextIndex: index };
@@ -151,6 +210,12 @@ function consumeOptionalPath(argv, index, inlineValue, fallbackPath) {
   return { value: fallbackPath, nextIndex: index };
 }
 
+/**
+ * Parsea y valida los argumentos de línea de comandos para el CLI.
+ *
+ * @param {string[]} argv Argumentos sin `node` ni ruta del script.
+ * @returns {Record<string, unknown>} Opciones normalizadas.
+ */
 function parseCliArgs(argv) {
   const options = {
     target: null,
@@ -171,6 +236,7 @@ function parseCliArgs(argv) {
     until: null,
     jitterMinMinutes: syncConfig.syncJitterMinMinutes,
     jitterMaxMinutes: syncConfig.syncJitterMaxMinutes,
+    jitterEnabled: true,
     activeStartHour: syncConfig.syncActiveStartHour,
     activeEndHour: syncConfig.syncActiveEndHour,
     startAt: null,
@@ -181,6 +247,14 @@ function parseCliArgs(argv) {
     exportControlPath: syncConfig.syncControlExportPath,
     exportScheduleRequested: false,
     exportSchedulePath: syncConfig.syncScheduleExportPath,
+  };
+
+  // Estado compartido para flags de jitter en CLI y wrapper.
+  const jitterState = {
+    minMinutes: options.jitterMinMinutes,
+    maxMinutes: options.jitterMaxMinutes,
+    enabled: true,
+    explicit: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -197,6 +271,18 @@ function parseCliArgs(argv) {
     const flag = equalIndex === -1 ? token : token.slice(0, equalIndex);
     const inlineValue =
       equalIndex === -1 ? undefined : token.slice(equalIndex + 1);
+
+    const jitterResult = consumeJitterFlag({
+      argv,
+      index,
+      flag,
+      inlineValue,
+      state: jitterState,
+    });
+    if (jitterResult.matched) {
+      index = jitterResult.nextIndex;
+      continue;
+    }
 
     switch (flag) {
       case "--help":
@@ -236,9 +322,6 @@ function parseCliArgs(argv) {
       case "--count-events":
         options.countPushCommits = false;
         break;
-      case "--no-jitter":
-      case "--jitter":
-        break;
       case "--batch-size": {
         const result = consumeOptionValue(argv, index, flag, inlineValue);
         options.batchSize = parsePositiveIntOption(flag, result.value);
@@ -254,24 +337,6 @@ function parseCliArgs(argv) {
       case "--until": {
         const result = consumeOptionValue(argv, index, flag, inlineValue);
         options.until = parseDateOption(flag, result.value);
-        index = result.nextIndex;
-        break;
-      }
-      case "--jitter-min": {
-        const result = consumeOptionValue(argv, index, flag, inlineValue);
-        options.jitterMinMinutes = parseNonNegativeIntOption(
-          flag,
-          result.value,
-        );
-        index = result.nextIndex;
-        break;
-      }
-      case "--jitter-max": {
-        const result = consumeOptionValue(argv, index, flag, inlineValue);
-        options.jitterMaxMinutes = parseNonNegativeIntOption(
-          flag,
-          result.value,
-        );
         index = result.nextIndex;
         break;
       }
@@ -340,9 +405,13 @@ function parseCliArgs(argv) {
     }
   }
 
-  if (options.jitterMaxMinutes < options.jitterMinMinutes) {
-    options.jitterMaxMinutes = options.jitterMinMinutes;
-  }
+  const normalizedRange = normalizeJitterRange(
+    jitterState.minMinutes,
+    jitterState.maxMinutes,
+  );
+  options.jitterMinMinutes = normalizedRange.minMinutes;
+  options.jitterMaxMinutes = normalizedRange.maxMinutes;
+  options.jitterEnabled = jitterState.enabled;
 
   if (options.since && options.until && options.since > options.until) {
     throw new Error(
@@ -353,20 +422,25 @@ function parseCliArgs(argv) {
   return options;
 }
 
+/**
+ * Crea el gestor de estado JSON de GitLab.
+ *
+ * @returns {StateManager} Instancia configurada.
+ */
 function createGitLabStateManager() {
   return new StateManager(
     path.join(syncConfig.mirrorStateDir, "gitlab-state.json"),
   );
 }
 
-function createBitbucketStateManager() {
-  return new StateManager(
-    path.join(syncConfig.mirrorStateDir, "bitbucket-state.json"),
-  );
-}
-
+/**
+ * Crea el sincronizador de eventos de GitLab.
+ *
+ * @param {StateManager} stateManager Gestor de estado asociado.
+ * @returns {GitLabCalendarSync} Instancia configurada.
+ */
 function createGitLabSyncer(stateManager) {
-  requireSyncConfig(["GITLAB_USERNAME"]);
+  validateSyncConfig(syncConfig, ["GITLAB_USERNAME"]);
   return new GitLabCalendarSync({
     username: syncConfig.gitlabUsername,
     token: syncConfig.gitlabToken,
@@ -379,6 +453,12 @@ function createGitLabSyncer(stateManager) {
   });
 }
 
+/**
+ * Imprime el resumen del layout mensual de bitácoras.
+ *
+ * @param {Array<Record<string, unknown>>} entries Entradas expandidas.
+ * @returns {void}
+ */
 function printMonthlyLayout(entries) {
   const layout = summarizeMonthLayout(entries, {
     logsRoot: syncConfig.mirrorLogsRoot,
@@ -405,6 +485,12 @@ function printMonthlyLayout(entries) {
   }
 }
 
+/**
+ * Imprime el desglose de días pendientes en dry-run.
+ *
+ * @param {Array<{ date: string, pendingCount: number, totalCount: number }>} pendingItems Pendientes por fecha.
+ * @returns {void}
+ */
 function printPendingBreakdown(pendingItems) {
   if (pendingItems.length === 0) {
     console.log("Pending breakdown: none");
@@ -433,6 +519,12 @@ function printPendingBreakdown(pendingItems) {
   }
 }
 
+/**
+ * Ejecuta la inspección de eventos sanitizados de GitLab.
+ *
+ * @param {Record<string, unknown>} options Opciones de CLI.
+ * @returns {Promise<void>}
+ */
 async function handleGitLabInspect(options) {
   const stateManager = createGitLabStateManager();
   const syncer = createGitLabSyncer(stateManager);
@@ -494,6 +586,12 @@ async function handleGitLabInspect(options) {
   }
 }
 
+/**
+ * Ejecuta el dry-run de GitLab sin escribir ni hacer push.
+ *
+ * @param {Record<string, unknown>} options Opciones de CLI.
+ * @returns {Promise<void>}
+ */
 async function handleGitLabDryRun(options) {
   const stateManager = createGitLabStateManager();
   const syncer = createGitLabSyncer(stateManager);
@@ -541,6 +639,13 @@ async function handleGitLabDryRun(options) {
   }
 }
 
+/**
+ * Imprime el resumen de progreso desde SQLite.
+ *
+ * @param {Record<string, unknown>} summary Resumen devuelto por `SyncControlStore`.
+ * @param {string} dbPath Ruta del archivo SQLite.
+ * @returns {void}
+ */
 function printControlSummary(summary, dbPath) {
   console.log("=== GitLab Sync Control Status ===");
   console.log(`Database: ${dbPath}`);
@@ -570,6 +675,12 @@ function printControlSummary(summary, dbPath) {
   }
 }
 
+/**
+ * Maneja el subcomando `--status` de GitLab.
+ *
+ * @param {Record<string, unknown>} options Opciones de CLI.
+ * @returns {void}
+ */
 function handleGitLabStatus(options) {
   const store = new SyncControlStore(syncConfig.syncControlDbPath);
   try {
@@ -594,6 +705,12 @@ function handleGitLabStatus(options) {
   }
 }
 
+/**
+ * Genera y persiste el plan de lotes en SQLite y JSON.
+ *
+ * @param {Record<string, unknown>} options Opciones de CLI.
+ * @returns {Promise<void>}
+ */
 async function handleGitLabPlan(options) {
   const stateManager = createGitLabStateManager();
   const syncer = createGitLabSyncer(stateManager);
@@ -687,6 +804,12 @@ async function handleGitLabPlan(options) {
   }
 }
 
+/**
+ * Simula el siguiente lote de sincronización sin tocar Git ni SQLite.
+ *
+ * @param {Record<string, unknown>} options Opciones de CLI.
+ * @returns {Promise<void>}
+ */
 async function handleGitLabBatchDryRun(options) {
   const stateManager = createGitLabStateManager();
   const syncer = createGitLabSyncer(stateManager);
@@ -741,13 +864,19 @@ async function handleGitLabBatchDryRun(options) {
   }
 }
 
+/**
+ * Ejecuta el lote incremental de GitLab, escribe bitácoras, commitea y hace push.
+ *
+ * @param {Record<string, unknown>} options Opciones de CLI.
+ * @returns {Promise<void>}
+ */
 async function handleGitLabBatchSync(options) {
   if (options.dryRun) {
     await handleGitLabBatchDryRun(options);
     return;
   }
 
-  requireSyncConfig([
+  validateSyncConfig(syncConfig, [
     "GITLAB_USERNAME",
     "MIRROR_REPO_PATH",
     "MIRROR_AUTHOR_EMAIL",
@@ -907,55 +1036,12 @@ async function handleGitLabBatchSync(options) {
   }
 }
 
-async function handleBitbucket(options, { tolerant = false } = {}) {
-  if (!syncConfig.bitbucketEnabled) {
-    console.log(
-      "Bitbucket: SKIPPED (BITBUCKET_ENABLED=false). Set BITBUCKET_ENABLED=true to enable.",
-    );
-    return;
-  }
-
-  try {
-    const { fetchBitbucketCommits, normalizeBitbucketCalendar } =
-      await import("./fetchers/bitbucket.fetcher.mjs");
-    const stateManager = createBitbucketStateManager();
-    const rawCommits = await fetchBitbucketCommits();
-    const calendarEntries = normalizeBitbucketCalendar(rawCommits);
-    const calendarMap = {};
-    for (const item of calendarEntries) {
-      calendarMap[item.date] = item.count;
-    }
-
-    const pendingMap = stateManager.getPendingMap(calendarMap);
-    const pendingDates = Object.keys(pendingMap).sort();
-    const total = calendarEntries.reduce((sum, item) => sum + item.count, 0);
-    const missing = pendingDates.reduce(
-      (sum, dateKey) => sum + pendingMap[dateKey],
-      0,
-    );
-
-    console.log("=== Bitbucket Summary ===");
-    console.log(`Total: ${total}`);
-    console.log(`Pending days: ${pendingDates.length}`);
-    console.log(`Missing commits: ${missing}`);
-
-    if (options.dryRun) {
-      return;
-    }
-
-    console.log(
-      "Bitbucket incremental write is paused; dry summary reported only.",
-    );
-  } catch (error) {
-    if (!tolerant) {
-      throw error;
-    }
-    console.warn(
-      `Bitbucket: ERROR (ignored to keep GitLab running) - ${error.message}`,
-    );
-  }
-}
-
+/**
+ * Despacha el subflujo solicitado para GitLab.
+ *
+ * @param {Record<string, unknown>} options Opciones de CLI.
+ * @returns {Promise<void>}
+ */
 async function runGitLabFlow(options) {
   if (options.inspect) {
     await handleGitLabInspect(options);
@@ -985,6 +1071,11 @@ async function runGitLabFlow(options) {
   await handleGitLabBatchSync(options);
 }
 
+/**
+ * Punto de entrada principal del CLI.
+ *
+ * @returns {Promise<void>}
+ */
 async function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0) {
@@ -1007,18 +1098,7 @@ async function main() {
     return;
   }
 
-  if (options.target === "gitlab") {
-    await runGitLabFlow(options);
-    return;
-  }
-
-  if (options.target === "bitbucket") {
-    await handleBitbucket(options, { tolerant: false });
-    return;
-  }
-
-  if (options.target === "all") {
-    await handleBitbucket(options, { tolerant: true });
+  if (options.target === "gitlab" || options.target === "all") {
     await runGitLabFlow(options);
   }
 }
