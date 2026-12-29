@@ -1,0 +1,38 @@
+export function printUsage() {
+  const usageLines = [
+    "Usage: node src/index.mjs <target> [options]",
+    "",
+    "Targets:",
+    "  gitlab                 Sync GitLab activity incrementally (or combine with flags)",
+    "  all                    Run enabled GitLab sync flow",
+    "  gitlab-events          Inspect sanitized GitLab events and cache status",
+    "",
+    "Options:",
+    "  --dry-run              Simulate action without committing, pushing, or updating sync state",
+    "  --refresh              Force refetch of GitLab events API and update local JSON cache",
+    "  --plan                 Generate batch schedule in SQLite and export schedule JSON",
+    "  --status               Show SQLite progress summary and recent runs",
+    "  --sync-batch           Execute next incremental batch (default for gitlab target)",
+    "  --batch-size <n>       Entries per batch (default from SYNC_BATCH_SIZE)",
+    "  --since <YYYY-MM-DD>   Filter entries from date (inclusive)",
+    "  --until <YYYY-MM-DD>   Filter entries until date (inclusive)",
+    "  --jitter-min <min>     Minimum jitter minutes for --plan",
+    "  --jitter-max <min>     Maximum jitter minutes for --plan",
+    "  --active-hours <H-H>   Active window in local timezone (e.g. 08-22 or off)",
+    "  --start-at <ISO>       Schedule start timestamp for --plan",
+    "  --seed <n>             Deterministic random seed for --plan",
+    "  --respect-schedule     Only pick entries whose planned_run_at <= now",
+    "  --no-push              Create local batch commits without pushing to remote",
+    "  --inspect              Inspect GitLab events (alias for gitlab-events)",
+    "  --limit <n>            Sample size for --inspect (default 20)",
+    "  --export <path>        Export normalized GitLab calendar JSON",
+    "  --export-control [p]   Export SQLite control summary JSON",
+    "  --export-schedule [p]  Export schedule JSON",
+    "  --include-assignments  Include flat entry assignments in exported schedule JSON",
+    "  --show-layout          Print YYYY/MM-month layout (single README vs weekly files)",
+    "  --count-events         Count each GitLab event as 1 instead of push_data.commit_count",
+    "  --help, -h             Show this help message",
+  ];
+
+  console.log(usageLines.join("\n"));
+}
