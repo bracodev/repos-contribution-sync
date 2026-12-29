@@ -1,15 +1,17 @@
-import { requireSyncConfig, syncConfig } from "../config/sync.config.mjs";
+import { syncConfig, validateSyncConfig } from "../config/sync.config.mjs";
 
 /**
  * Obtiene el calendario público de contribuciones del usuario configurado en GitLab.
  *
+ * @param {Record<string, unknown>} [config=syncConfig] Configuración inyectada para tests o multi-entorno.
  * @returns {Promise<Record<string, number>>} Mapa de fechas (`YYYY-MM-DD`) a cantidad de contribuciones.
  * @throws {Error} Si falta `gitlabUsername` en la configuración o si la API de GitLab responde con error.
  */
-export async function fetchGitLabCalendar() {
-  requireSyncConfig(["gitlabUsername"]);
+export async function fetchGitLabCalendar(config = syncConfig) {
+  const effectiveConfig = config ?? syncConfig;
+  validateSyncConfig(effectiveConfig, ["gitlabUsername"]);
 
-  const encodedUsername = encodeURIComponent(syncConfig.gitlabUsername);
+  const encodedUsername = encodeURIComponent(effectiveConfig.gitlabUsername);
   const response = await fetch(
     `https://gitlab.com/users/${encodedUsername}/calendar.json`,
   );

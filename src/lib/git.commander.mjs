@@ -5,10 +5,23 @@ import { syncConfig } from "../config/sync.config.mjs";
 
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * Verifica si un valor es un string no vacío tras recortar espacios.
+ *
+ * @param {unknown} value Valor a evaluar.
+ * @returns {boolean} `true` si es string no vacío.
+ */
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+/**
+ * Normaliza una fecha YYYY-MM-DD o ISO a formato ISO UTC para fechas de Git.
+ *
+ * @param {string} rawDate Fecha o timestamp de entrada.
+ * @returns {string} Timestamp ISO 8601 en UTC.
+ * @throws {Error} Si la fecha es inválida o está vacía.
+ */
 function normalizeCommitTimestamp(rawDate) {
   if (!isNonEmptyString(rawDate)) {
     throw new Error("Git commit requires a valid date or ISO timestamp");
@@ -27,25 +40,47 @@ function normalizeCommitTimestamp(rawDate) {
   return parsedDate.toISOString();
 }
 
+/**
+ * Ejecuta operaciones locales y remotas de Git sobre el repositorio espejo.
+ */
 export class GitCommander {
+  /**
+   * Crea una instancia autosuficiente de GitCommander con copias locales de configuración.
+   *
+   * @param {{
+   *   repoPath?: string,
+   *   authorEmail?: string,
+   *   authorName?: string,
+   *   remoteUrl?: string,
+   *   remoteName?: string,
+   *   targetBranch?: string,
+   *   commitMessage?: string,
+   *   quiet?: boolean,
+   *   config?: Record<string, unknown>
+   * }} [options] Opciones de ejecución.
+   */
   constructor(options = {}) {
-    this.repoPath = isNonEmptyString(options.repoPath)
-      ? path.resolve(options.repoPath.trim())
-      : isNonEmptyString(syncConfig.mirrorRepoPath)
-        ? path.resolve(syncConfig.mirrorRepoPath.trim())
-        : "";
+    const baseConfig = options.config ?? syncConfig;
+    const rawRepoPath = isNonEmptyString(options.repoPath)
+      ? options.repoPath
+      : baseConfig.mirrorRepoPath;
+
+    // Se copian todos los valores en el constructor para evitar mutaciones globales en runtime.
+    this.repoPath = isNonEmptyString(rawRepoPath)
+      ? path.resolve(String(rawRepoPath).trim())
+      : "";
 
     this.authorEmail = isNonEmptyString(options.authorEmail)
       ? options.authorEmail.trim()
-      : syncConfig.mirrorAuthorEmail;
+      : String(baseConfig.mirrorAuthorEmail ?? "").trim();
 
     this.authorName = isNonEmptyString(options.authorName)
       ? options.authorName.trim()
-      : syncConfig.mirrorAuthorName;
+      : String(baseConfig.mirrorAuthorName ?? "").trim();
 
     this.remoteUrl = isNonEmptyString(options.remoteUrl)
       ? options.remoteUrl.trim()
-      : syncConfig.githubRemoteUrl;
+      : String(baseConfig.githubRemoteUrl ?? "").trim();
 
     this.remoteName = isNonEmptyString(options.remoteName)
       ? options.remoteName.trim()
@@ -53,7 +88,7 @@ export class GitCommander {
 
     this.targetBranch = isNonEmptyString(options.targetBranch)
       ? options.targetBranch.trim()
-      : syncConfig.githubTargetBranch || "main";
+      : String(baseConfig.githubTargetBranch || "main").trim();
 
     this.commitMessage = isNonEmptyString(options.commitMessage)
       ? options.commitMessage.trim()
@@ -62,9 +97,15 @@ export class GitCommander {
     this.quiet =
       options.quiet !== undefined
         ? Boolean(options.quiet)
-        : Boolean(syncConfig.gitSyncQuiet);
+        : Boolean(baseConfig.gitSyncQuiet);
   }
 
+  /**
+   * Comprueba que el repositorio espejo exista y esté inicializado con Git.
+   *
+   * @returns {void}
+   * @throws {Error} Si falta `repoPath` o no existe `.git`.
+   */
   ensureRepoReady() {
     if (!isNonEmptyString(this.repoPath)) {
       throw new Error(
@@ -80,6 +121,14 @@ export class GitCommander {
     }
   }
 
+  /**
+   * Construye el entorno de variables para commits fechados y autoría explícita.
+   *
+   * @param {string} [isoTimestamp] Fecha ISO para autor y committer.
+   * @param {string} [authorName] Nombre de autor opcional.
+   * @param {string} [authorEmail] Correo de autor opcional.
+   * @returns {Record<string, string | undefined>} Copia del entorno para `spawnSync`.
+   */
   buildCommitEnv(isoTimestamp, authorName, authorEmail) {
     const env = { ...process.env };
     const resolvedName = isNonEmptyString(authorName)
@@ -107,6 +156,14 @@ export class GitCommander {
     return env;
   }
 
+  /**
+   * Ejecuta un subcomando de Git dentro de `this.repoPath`.
+   *
+   * @param {string[]} args Argumentos para `git`.
+   * @param {{ env?: Record<string, string | undefined>, allowNonZero?: boolean }} [options] Opciones de ejecución.
+   * @returns {ReturnType<typeof spawnSync>} Resultado de `spawnSync`.
+   * @throws {Error} Si falla la ejecución o el código de salida no es cero.
+   */
   runGit(args, { env = process.env, allowNonZero = false } = {}) {
     this.ensureRepoReady();
 
@@ -133,16 +190,33 @@ export class GitCommander {
     return result;
   }
 
+  /**
+   * Obtiene el SHA actual de `HEAD`.
+   *
+   * @returns {string} Hash de 40 caracteres hexadecimales.
+   */
   getHeadSha() {
     const result = this.runGit(["rev-parse", "HEAD"]);
     return (result.stdout || "").trim();
   }
 
+  /**
+   * Indica si el árbol de trabajo no tiene cambios pendientes.
+   *
+   * @returns {boolean} `true` si está limpio.
+   */
   isWorkingTreeClean() {
     const result = this.runGit(["status", "--porcelain"]);
     return (result.stdout || "").trim().length === 0;
   }
 
+  /**
+   * Crea uno o más commits vacíos fechados en el repositorio espejo.
+   *
+   * @param {string} dateValue Fecha `YYYY-MM-DD` o ISO.
+   * @param {number} [count=1] Cantidad de commits a crear.
+   * @returns {boolean} `true` al completarse.
+   */
   createEmptyCommits(dateValue, count = 1) {
     const commitCount = Number.parseInt(String(count), 10);
     if (!Number.isFinite(commitCount) || commitCount <= 0) {
@@ -165,6 +239,18 @@ export class GitCommander {
     return true;
   }
 
+  /**
+   * Agrega y confirma archivos específicos con fecha y autoría explícitas.
+   *
+   * @param {{
+   *   filePaths: string[],
+   *   message?: string,
+   *   isoDate: string,
+   *   authorName?: string,
+   *   authorEmail?: string
+   * }} params Parámetros del commit.
+   * @returns {{ committed: boolean, commitSha: string }} Resultado del commit.
+   */
   commitFilesWithDate({
     filePaths,
     message,
@@ -221,6 +307,12 @@ export class GitCommander {
     };
   }
 
+  /**
+   * Realiza push con `--force-with-lease` hacia la rama indicada.
+   *
+   * @param {string} [branch=this.targetBranch] Rama destino.
+   * @returns {boolean} `true` al completarse.
+   */
   push(branch = this.targetBranch) {
     const resolvedBranch = isNonEmptyString(branch)
       ? branch.trim()
@@ -239,6 +331,12 @@ export class GitCommander {
     return true;
   }
 
+  /**
+   * Realiza push fast-forward estándar hacia la rama indicada.
+   *
+   * @param {string} [branch=this.targetBranch] Rama destino.
+   * @returns {boolean} `true` al completarse.
+   */
   pushFastForward(branch = this.targetBranch) {
     const resolvedBranch = isNonEmptyString(branch)
       ? branch.trim()
